@@ -6,6 +6,7 @@ node_modules/
 .next/
 out/
 next-env.d.ts
+*.tsbuildinfo
 
 # Rust / Cargo (keep compiled WASM bundle in web/src/wasm-pkg tracked for zero-config Vercel deploy)
 rust/pdf-core/target/
