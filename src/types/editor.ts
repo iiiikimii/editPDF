@@ -37,6 +37,14 @@ export type AnnotationKind =
   | "note"
   | "image";
 
+export interface CoverRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+}
+
 export interface CanvasAnnotation {
   id: string;
   page: number;
@@ -45,6 +53,8 @@ export interface CanvasAnnotation {
   y: number;
   width: number;
   height: number;
+  /** Original PDF text box erased under this edit (stays covered even if moved) */
+  coverRect?: CoverRect;
   text: string;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   fontSize: number;

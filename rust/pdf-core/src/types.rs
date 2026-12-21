@@ -36,6 +36,21 @@ pub struct Point {
     pub y: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default = "default_white")]
+    pub color: String,
+}
+
+fn default_white() -> String {
+    "#ffffff".to_string()
+}
+
 /// Overlay / editing item authored on the PDF canvas.
 /// Coordinates use normalized top-left page coordinates (0.0..=1.0) so rendering
 /// stays resolution-independent across zoom levels and page orientations.
@@ -57,6 +72,9 @@ pub struct CanvasAnnotation {
     /// Normalized height 0..1
     #[serde(default)]
     pub height: f32,
+    /// Original PDF text bounding box to erase even if the edited text box is moved/resized
+    #[serde(default)]
+    pub cover_rect: Option<CoverRect>,
     #[serde(default)]
     pub text: String,
     /// "Helvetica" | "Times-Roman" | "Courier"

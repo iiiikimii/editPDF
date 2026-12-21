@@ -132,6 +132,7 @@ export async function applyAnnotations(
     y: a.y,
     width: a.width,
     height: a.height,
+    coverRect: a.coverRect ?? null,
     text: a.text,
     fontFamily: a.fontFamily,
     fontSize: a.fontSize,
