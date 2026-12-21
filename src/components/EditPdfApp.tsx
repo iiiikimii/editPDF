@@ -9,7 +9,6 @@ import type {
   EditorTool,
   FolderItem,
   PdfInfo,
-  PdfMetadata,
   RibbonTab,
   RichDocumentSpec,
   StorageStats,
@@ -29,7 +28,6 @@ import {
 import { TopRibbon } from "./TopRibbon";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { PdfCanvasEditor } from "./PdfCanvasEditor";
-import { InspectorPanel } from "./InspectorPanel";
 import { WordStudioEditor } from "./WordStudioEditor";
 import { MergeModal, SignatureModal, SplitModal, WatermarkModal } from "./Modals";
 
@@ -50,22 +48,22 @@ function downloadBlob(blob: Blob, fileName: string) {
 
 function buildWelcomeRichSpec(): RichDocumentSpec {
   return {
-    title: "Welcome to EditPDF Studio",
-    author: "EditPDF (Rust/WASM)",
+    title: "Panduan Cepat EditPDF",
+    author: "EditPDF Studio",
     pageWidth: 595.28,
     pageHeight: 841.89,
     margin: 56,
     fontFamily: "Helvetica",
-    bodyFontSize: 11.5,
+    bodyFontSize: 12,
     lineHeight: 1.55,
     showPageNumbers: true,
-    headerText: "EditPDF Studio — Free Rust + WebAssembly PDF Editor",
-    footerText: "100% Local-First • Privacy-Friendly • Powered by Rust/WASM",
+    headerText: "EditPDF — Editor PDF Gratis Berbasis Rust & WebAssembly",
+    footerText: "Tersimpan lokal di browser Anda (ramah SSD & privasi terjaga)",
     blocks: [
       {
         id: "w1",
         kind: "heading1",
-        text: "Welcome to EditPDF Studio",
+        text: "Selamat Datang di EditPDF",
         bold: true,
         italic: false,
         align: "left",
@@ -74,7 +72,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w2",
         kind: "paragraph",
-        text: "This sample PDF was generated right inside your browser using our Rust WebAssembly engine (pdf-core). You can edit it directly on the PDF canvas or switch to Word Studio above for flowing document editing.",
+        text: "Coba klik langsung kalimat ini sekarang! Anda bisa langsung mengubah teks yang sudah ada di file PDF ini—atau upload file PDF Anda sendiri lewat tombol Upload PDF di kiri atas.",
         bold: false,
         italic: false,
         align: "left",
@@ -83,16 +81,16 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w3",
         kind: "heading2",
-        text: "What You Can Do For Free",
+        text: "Cara Cepat Menggunakan EditPDF",
         bold: true,
         italic: false,
         align: "left",
-        color: "#4f46e5",
+        color: "#2b579a",
       },
       {
         id: "w4",
         kind: "bullet",
-        text: "Organize PDFs and Word documents into color-coded folders in the left workspace rail.",
+        text: "Klik teks mana saja pada PDF yang di-upload untuk langsung mengubah, mengganti font/warna, atau menghapusnya.",
         bold: false,
         italic: false,
         align: "left",
@@ -101,7 +99,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w5",
         kind: "bullet",
-        text: "Edit PDFs like Adobe Acrobat: add text, whiteout/redact content, highlight, draw freehand, add shapes, sticky notes, images, and signatures.",
+        text: "Gunakan toolbar atas bergaya Microsoft Word untuk Bold, Italic, Underline, Ukuran Font, Rata Kiri/Tengah/Kanan, dan Warna.",
         bold: false,
         italic: false,
         align: "left",
@@ -110,29 +108,11 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w6",
         kind: "bullet",
-        text: "Manage pages: rotate, duplicate, reorder, insert blank pages, merge multiple PDFs, split/extract page ranges, add watermarks, and compress files.",
+        text: "Buat folder dan simpan file Anda di panel kiri, lalu export hasilnya ke PDF atau Word (.docx) kapan saja.",
         bold: false,
         italic: false,
         align: "left",
         color: "#1e293b",
-      },
-      {
-        id: "w7",
-        kind: "bullet",
-        text: "Convert seamlessly: import Word (.docx), Markdown, or Images to PDF, and export any PDF back to Word (.docx), Markdown, or PNG.",
-        bold: false,
-        italic: false,
-        align: "left",
-        color: "#1e293b",
-      },
-      {
-        id: "w8",
-        kind: "quote",
-        text: "SSD-Friendly & Private: Active edits stay in memory and save with debouncing to IndexedDB—zero server upload fees and minimal disk wear.",
-        bold: false,
-        italic: true,
-        align: "left",
-        color: "#475569",
       },
     ],
   };
@@ -144,11 +124,11 @@ interface HistorySnapshot {
 }
 
 export function EditPdfApp() {
-  const [engineLabel, setEngineLabel] = useState("Loading WASM...");
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | "ALL" | "STARRED">("ALL");
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [storageStats, setStorageStats] = useState<StorageStats>({
     folderCount: 0,
     documentCount: 0,
@@ -160,7 +140,7 @@ export function EditPdfApp() {
   const [zoom, setZoom] = useState(1);
   const [mode, setMode] = useState<EditorMode>("pdf");
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
-  const [activeTool, setActiveTool] = useState<EditorTool>("select");
+  const [activeTool, setActiveTool] = useState<EditorTool>("edit-pdf");
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
 
@@ -173,19 +153,21 @@ export function EditPdfApp() {
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
 
-  // Tool defaults
+  // Default formatting for new text / tools
   const [toolDefaults, setToolDefaults] = useState({
     fontFamily: "Helvetica" as "Helvetica" | "Times-Roman" | "Courier",
-    fontSize: 14,
+    fontSize: 12,
     color: "#0f172a",
-    fillColor: "",
+    fillColor: "#ffffff",
     opacity: 1,
     strokeWidth: 2,
     bold: false,
     italic: false,
+    underline: false,
+    align: "left" as "left" | "center" | "right",
   });
 
-  // Bounded Undo/Redo stacks per session (max 20 entries to keep RAM light)
+  // Bounded Undo/Redo stack (max 20 entries to keep memory light)
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
   const pngExporterRef = useRef<(() => string | null) | null>(null);
@@ -194,7 +176,7 @@ export function EditPdfApp() {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3400);
+    }, 3200);
   }, []);
 
   const activeDoc = useMemo(
@@ -207,20 +189,18 @@ export function EditPdfApp() {
     setStorageStats(stats);
   }, []);
 
-  // Sync dark mode class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) root.classList.add("dark");
     else root.classList.remove("dark");
   }, [darkMode]);
 
-  // Initial boot: load Rust/WASM engine + IndexedDB workspace
+  // Initial boot: initialize Rust/WASM + IndexedDB workspace
   useEffect(() => {
     let mounted = true;
     async function bootstrap() {
       try {
-        const ver = await pdfEngine.getEngineVersion();
-        if (mounted) setEngineLabel(`Rust ${ver}`);
+        await pdfEngine.getEngineVersion();
 
         let loadedFolders = await workspaceStorage.listFolders();
         let loadedDocs = await workspaceStorage.listDocuments();
@@ -228,9 +208,9 @@ export function EditPdfApp() {
         if (loadedDocs.length === 0) {
           const starterFolder: FolderItem = {
             id: uid("fld"),
-            name: "Getting Started",
+            name: "Dokumen Saya",
             parentId: null,
-            color: "#4f46e5",
+            color: "#2b579a",
             createdAt: Date.now(),
             updatedAt: Date.now(),
           };
@@ -242,7 +222,7 @@ export function EditPdfApp() {
 
           const welcomeDoc: DocumentRecord = {
             id: uid("doc"),
-            name: "Welcome to EditPDF.pdf",
+            name: "Panduan Cepat EditPDF.pdf",
             folderId: starterFolder.id,
             mode: "pdf",
             size: welcomePdf.byteLength,
@@ -266,8 +246,7 @@ export function EditPdfApp() {
         await refreshStats();
       } catch (err) {
         if (mounted) {
-          setEngineLabel("WASM Error");
-          showToast(err instanceof Error ? err.message : "Failed to initialize Rust WASM engine");
+          showToast(err instanceof Error ? err.message : "Gagal memuat engine Rust/WASM");
         }
       }
     }
@@ -277,7 +256,7 @@ export function EditPdfApp() {
     };
   }, [refreshStats, showToast]);
 
-  // Inspect active PDF via Rust/WASM whenever its bytes change
+  // Inspect active PDF whenever its bytes change
   useEffect(() => {
     let cancelled = false;
     async function runInspect() {
@@ -329,7 +308,6 @@ export function EditPdfApp() {
     [activeDocId, refreshStats]
   );
 
-  // Undo / Redo handlers
   const handleUndo = useCallback(() => {
     if (!activeDoc || undoStack.length === 0) return;
     const snap = undoStack[undoStack.length - 1];
@@ -370,7 +348,6 @@ export function EditPdfApp() {
     );
   }, [activeDoc, redoStack, mutateActiveDoc]);
 
-  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -418,7 +395,7 @@ export function EditPdfApp() {
     setFolders((prev) => [...prev, folder].sort((a, b) => a.name.localeCompare(b.name)));
     setSelectedFolderId(folder.id);
     await refreshStats();
-    showToast(`Created folder "${name}"`);
+    showToast(`Folder "${name}" berhasil dibuat`);
   };
 
   const handleDeleteFolder = async (id: string) => {
@@ -431,7 +408,7 @@ export function EditPdfApp() {
     setDocuments(nextDocs);
     if (selectedFolderId === id) setSelectedFolderId("ALL");
     await refreshStats();
-    showToast("Folder removed (files moved to Root)");
+    showToast("Folder dihapus (file tetap aman di Semua File)");
   };
 
   /* ---------------------------- Document Actions ---------------------------- */
@@ -445,19 +422,20 @@ export function EditPdfApp() {
     setUndoStack([]);
     setRedoStack([]);
     if (switchMode) setMode(switchMode);
+    if (switchMode === "pdf") setActiveTool("edit-pdf");
     await refreshStats();
   };
 
   const handleNewBlankPdf = async () => {
-    setBusyLabel("Creating PDF...");
+    setBusyLabel("Membuat PDF...");
     try {
-      const bytes = await pdfEngine.createBlankPdf(595.28, 841.89, 1, "Untitled PDF");
+      const bytes = await pdfEngine.createBlankPdf(595.28, 841.89, 1, "Dokumen Baru");
       const folderId =
         selectedFolderId !== "ALL" && selectedFolderId !== "STARRED" ? selectedFolderId : null;
       await addDocumentRecord(
         {
           id: uid("doc"),
-          name: `Untitled ${documents.length + 1}.pdf`,
+          name: `Dokumen ${documents.length + 1}.pdf`,
           folderId,
           mode: "pdf",
           size: bytes.byteLength,
@@ -470,16 +448,16 @@ export function EditPdfApp() {
         },
         "pdf"
       );
-      showToast("Created new blank A4 PDF");
+      showToast("PDF kosong berhasil dibuat");
     } finally {
       setBusyLabel(null);
     }
   };
 
   const handleNewWordDoc = async () => {
-    setBusyLabel("Creating Document...");
+    setBusyLabel("Membuat Dokumen...");
     try {
-      const title = `Document ${documents.length + 1}`;
+      const title = `Dokumen ${documents.length + 1}`;
       const richDoc = createDefaultRichDocument(title);
       const bytes = await pdfEngine.createDocumentPdf(richDoc);
       const folderId =
@@ -501,7 +479,7 @@ export function EditPdfApp() {
         },
         "document"
       );
-      showToast("Created new Word Studio document");
+      showToast("Dokumen Word baru siap diketik");
     } finally {
       setBusyLabel(null);
     }
@@ -509,7 +487,7 @@ export function EditPdfApp() {
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setBusyLabel("Importing file(s)...");
+    setBusyLabel("Membuka file...");
     const folderId =
       selectedFolderId !== "ALL" && selectedFolderId !== "STARRED" ? selectedFolderId : null;
 
@@ -535,7 +513,7 @@ export function EditPdfApp() {
             },
             "pdf"
           );
-          showToast(`Imported "${file.name}" (${info.pageCount} pages)`);
+          showToast(`"${file.name}" siap diedit — klik teks mana saja untuk mengubahnya!`);
         } else if (lower.endsWith(".docx")) {
           const { richDoc, pdfBytes } = await importDocxToRichDocAndPdf(file);
           const info = await pdfEngine.inspectPdf(pdfBytes);
@@ -556,7 +534,7 @@ export function EditPdfApp() {
             },
             "document"
           );
-          showToast(`Converted Word file "${file.name}" to editable PDF!`);
+          showToast(`File Word "${file.name}" berhasil dibuka & dikonversi ke PDF`);
         } else if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) {
           const text = await file.text();
           const { richDoc, pdfBytes } = await importTextOrMarkdownToPdf(file.name, text);
@@ -578,7 +556,7 @@ export function EditPdfApp() {
             },
             "document"
           );
-          showToast(`Converted "${file.name}" to PDF`);
+          showToast(`"${file.name}" berhasil dikonversi ke PDF`);
         } else if (file.type.startsWith("image/")) {
           const pdfBytes = await importImageToPdf(file);
           await addDocumentRecord(
@@ -597,13 +575,13 @@ export function EditPdfApp() {
             },
             "pdf"
           );
-          showToast(`Converted image "${file.name}" to PDF`);
+          showToast(`Gambar "${file.name}" berhasil dijadikan PDF`);
         } else {
-          showToast(`Unsupported file format: ${file.name}`);
+          showToast(`Format tidak didukung: ${file.name}`);
         }
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed importing file");
+      showToast(err instanceof Error ? err.message : "Gagal membuka file");
     } finally {
       setBusyLabel(null);
     }
@@ -611,10 +589,9 @@ export function EditPdfApp() {
 
   /* --------------------------- Rust PDF Operations -------------------------- */
 
-  const handleBurnAnnotations = async (): Promise<Uint8Array | null> => {
-    if (!activeDoc) return null;
-    if (activeDoc.annotations.length === 0) return activeDoc.pdfBytes;
-    setBusyLabel("Applying edits (Rust)...");
+  const handleCommitEdits = async () => {
+    if (!activeDoc || activeDoc.annotations.length === 0) return;
+    setBusyLabel("Menyimpan perubahan...");
     try {
       const nextBytes = await pdfEngine.applyAnnotations(
         activeDoc.pdfBytes,
@@ -633,11 +610,9 @@ export function EditPdfApp() {
         { recordHistory: true, immediateSave: true }
       );
       setSelectedAnnId(null);
-      showToast("Burned all canvas edits cleanly into PDF!");
-      return nextBytes;
+      showToast("Semua perubahan berhasil disimpan ke file PDF!");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed applying edits");
-      return null;
+      showToast(err instanceof Error ? err.message : "Gagal menyimpan perubahan");
     } finally {
       setBusyLabel(null);
     }
@@ -646,8 +621,15 @@ export function EditPdfApp() {
   const handleDownloadPdf = async () => {
     if (!activeDoc) return;
     let bytes = activeDoc.pdfBytes;
-    if (activeDoc.annotations.length > 0) {
-      setBusyLabel("Flattening PDF...");
+    if (mode === "document" && activeDoc.richDoc) {
+      setBusyLabel("Menyusun PDF...");
+      try {
+        bytes = await pdfEngine.createDocumentPdf(activeDoc.richDoc);
+      } finally {
+        setBusyLabel(null);
+      }
+    } else if (activeDoc.annotations.length > 0) {
+      setBusyLabel("Menyusun PDF...");
       try {
         bytes = await pdfEngine.applyAnnotations(activeDoc.pdfBytes, activeDoc.annotations);
       } finally {
@@ -660,22 +642,26 @@ export function EditPdfApp() {
       ? activeDoc.name
       : `${activeDoc.name}.pdf`;
     downloadBlob(new Blob([copy], { type: "application/pdf" }), filename);
-    showToast(`Exported "${filename}"`);
+    showToast(`Berhasil download "${filename}"`);
   };
 
   const handleExportDocx = async () => {
     if (!activeDoc) return;
-    setBusyLabel("Exporting Word (.docx)...");
+    setBusyLabel("Mengonversi ke Word...");
     try {
+      let bytes = activeDoc.pdfBytes;
+      if (activeDoc.annotations.length > 0) {
+        bytes = await pdfEngine.applyAnnotations(activeDoc.pdfBytes, activeDoc.annotations);
+      }
       const blob = await exportToDocxBlob(
         activeDoc.name.replace(/\.pdf$/i, ""),
-        activeDoc.pdfBytes,
-        activeDoc.richDoc
+        bytes,
+        mode === "document" ? activeDoc.richDoc : undefined
       );
       downloadBlob(blob, `${activeDoc.name.replace(/\.pdf$/i, "")}.docx`);
-      showToast("Exported Word (.docx) document");
+      showToast("Berhasil export ke file Word (.docx)");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "DOCX export failed");
+      showToast(err instanceof Error ? err.message : "Gagal export ke Word");
     } finally {
       setBusyLabel(null);
     }
@@ -683,18 +669,18 @@ export function EditPdfApp() {
 
   const handleExportMarkdown = async () => {
     if (!activeDoc) return;
-    setBusyLabel("Exporting Markdown...");
+    setBusyLabel("Export Markdown...");
     try {
       const md = await exportPdfToMarkdown(
         activeDoc.name.replace(/\.pdf$/i, ""),
         activeDoc.pdfBytes,
-        activeDoc.richDoc
+        mode === "document" ? activeDoc.richDoc : undefined
       );
       downloadBlob(
         new Blob([md], { type: "text/markdown;charset=utf-8" }),
         `${activeDoc.name.replace(/\.pdf$/i, "")}.md`
       );
-      showToast("Exported Markdown (.md)");
+      showToast("Berhasil export ke Markdown (.md)");
     } finally {
       setBusyLabel(null);
     }
@@ -703,14 +689,14 @@ export function EditPdfApp() {
   const handleExportPagePng = () => {
     const dataUrl = pngExporterRef.current?.();
     if (!dataUrl || !activeDoc) {
-      showToast("Switch to PDF Canvas mode to export page as PNG");
+      showToast("Buka mode PDF untuk export halaman menjadi PNG");
       return;
     }
     const a = document.createElement("a");
     a.href = dataUrl;
-    a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}-page-${currentPage}.png`;
+    a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}-hal-${currentPage}.png`;
     a.click();
-    showToast(`Exported Page ${currentPage} as PNG`);
+    showToast(`Halaman ${currentPage} berhasil disimpan sebagai PNG`);
   };
 
   const runPageOp = async (
@@ -721,7 +707,11 @@ export function EditPdfApp() {
     if (!activeDoc) return;
     setBusyLabel(label);
     try {
-      const nextBytes = await op(activeDoc.pdfBytes);
+      const baseBytes =
+        activeDoc.annotations.length > 0
+          ? await pdfEngine.applyAnnotations(activeDoc.pdfBytes, activeDoc.annotations)
+          : activeDoc.pdfBytes;
+      const nextBytes = await op(baseBytes);
       const info = await pdfEngine.inspectPdf(nextBytes);
       mutateActiveDoc(
         (doc) => ({
@@ -729,6 +719,7 @@ export function EditPdfApp() {
           pdfBytes: nextBytes,
           size: nextBytes.byteLength,
           pageCount: info.pageCount,
+          annotations: [],
           updatedAt: Date.now(),
         }),
         { recordHistory: true, immediateSave: true }
@@ -736,9 +727,9 @@ export function EditPdfApp() {
       if (nextPage !== undefined) {
         setCurrentPage(Math.max(1, Math.min(nextPage, info.pageCount)));
       }
-      showToast(label.replace("...", " — Done!"));
+      showToast(label.replace("...", " selesai!"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Page operation failed");
+      showToast(err instanceof Error ? err.message : "Operasi halaman gagal");
     } finally {
       setBusyLabel(null);
     }
@@ -752,7 +743,7 @@ export function EditPdfApp() {
       order.push(i);
       if (i === currentPage) order.push(i);
     }
-    void runPageOp("Duplicating page...", (b) => pdfEngine.reorderPages(b, order), currentPage + 1);
+    void runPageOp("Duplikasi halaman...", (b) => pdfEngine.reorderPages(b, order), currentPage + 1);
   };
 
   const handleMovePage = (dir: -1 | 1) => {
@@ -762,16 +753,19 @@ export function EditPdfApp() {
     if (target < 1 || target > total) return;
     const order = Array.from({ length: total }, (_, i) => i + 1);
     [order[currentPage - 1], order[target - 1]] = [order[target - 1], order[currentPage - 1]];
-    void runPageOp("Reordering page...", (b) => pdfEngine.reorderPages(b, order), target);
+    void runPageOp("Memindahkan halaman...", (b) => pdfEngine.reorderPages(b, order), target);
   };
 
   const handleCompressPdf = async () => {
     if (!activeDoc) return;
     const before = activeDoc.pdfBytes.byteLength;
-    setBusyLabel("Compressing PDF...");
+    setBusyLabel("Mengompres PDF...");
     try {
       const nextBytes = await pdfEngine.compressPdf(activeDoc.pdfBytes);
-      const savedPct = Math.max(0, Math.round(((before - nextBytes.byteLength) / Math.max(1, before)) * 100));
+      const savedPct = Math.max(
+        0,
+        Math.round(((before - nextBytes.byteLength) / Math.max(1, before)) * 100)
+      );
       mutateActiveDoc(
         (doc) => ({
           ...doc,
@@ -781,9 +775,9 @@ export function EditPdfApp() {
         }),
         { recordHistory: true, immediateSave: true }
       );
-      showToast(`Compressed PDF (${savedPct}% smaller)`);
+      showToast(`PDF dikompres (${savedPct}% lebih ringan)`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Compression failed");
+      showToast(err instanceof Error ? err.message : "Kompresi gagal");
     } finally {
       setBusyLabel(null);
     }
@@ -794,7 +788,7 @@ export function EditPdfApp() {
       .map((id) => documents.find((d) => d.id === id))
       .filter((d): d is DocumentRecord => Boolean(d));
     if (selectedDocs.length < 2) return;
-    setBusyLabel("Merging PDFs (Rust)...");
+    setBusyLabel("Menggabungkan PDF...");
     try {
       const merged = await pdfEngine.mergePdfs(selectedDocs.map((d) => d.pdfBytes));
       const info = await pdfEngine.inspectPdf(merged);
@@ -814,9 +808,9 @@ export function EditPdfApp() {
         },
         "pdf"
       );
-      showToast(`Merged ${selectedDocs.length} PDFs (${info.pageCount} total pages)`);
+      showToast(`${selectedDocs.length} PDF digabungkan (${info.pageCount} halaman)`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Merge failed");
+      showToast(err instanceof Error ? err.message : "Gagal menggabungkan PDF");
     } finally {
       setBusyLabel(null);
     }
@@ -824,7 +818,7 @@ export function EditPdfApp() {
 
   const handleExtractPages = async (pages: number[], outputName: string) => {
     if (!activeDoc) return;
-    setBusyLabel("Extracting pages...");
+    setBusyLabel("Mengekstrak halaman...");
     try {
       const extracted = await pdfEngine.extractPages(activeDoc.pdfBytes, pages);
       const info = await pdfEngine.inspectPdf(extracted);
@@ -844,9 +838,9 @@ export function EditPdfApp() {
         },
         "pdf"
       );
-      showToast(`Extracted ${info.pageCount} page(s) into new PDF`);
+      showToast(`${info.pageCount} halaman berhasil dipisahkan ke file baru`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Split/Extract failed");
+      showToast(err instanceof Error ? err.message : "Gagal memisahkan halaman");
     } finally {
       setBusyLabel(null);
     }
@@ -895,10 +889,10 @@ export function EditPdfApp() {
         { recordHistory: true }
       );
       setSelectedAnnId(id);
-      setActiveTool("select");
-      showToast("Image placed — drag or resize on canvas");
+      setActiveTool("edit-pdf");
+      showToast("Gambar ditambahkan — geser atau ubah ukurannya langsung di kertas");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not insert image");
+      showToast(err instanceof Error ? err.message : "Gagal menyisipkan gambar");
     }
   };
 
@@ -945,8 +939,8 @@ export function EditPdfApp() {
       { recordHistory: true }
     );
     setSelectedAnnId(id);
-    setActiveTool("select");
-    showToast("Signature placed — drag to position and click Apply Edits");
+    setActiveTool("edit-pdf");
+    showToast("Tanda tangan ditempatkan — geser ke posisi yang diinginkan");
   };
 
   const handleStampApproved = () => {
@@ -966,12 +960,14 @@ export function EditPdfApp() {
             x: 0.62,
             y: 0.08,
             width: 0.28,
-            height: 0.065,
+            height: 0.06,
             text: `APPROVED • ${today}`,
             fontFamily: "Helvetica",
             fontSize: 13,
             bold: true,
             italic: false,
+            underline: false,
+            align: "center",
             color: "#0d9488",
             fillColor: "#f0fdfa",
             opacity: 0.95,
@@ -984,15 +980,13 @@ export function EditPdfApp() {
       { recordHistory: true }
     );
     setSelectedAnnId(id);
-    setActiveTool("select");
+    setActiveTool("edit-pdf");
   };
-
-  /* --------------------------- Word Studio Mode ----------------------------- */
 
   const handleModeChange = async (nextMode: EditorMode) => {
     setMode(nextMode);
     if (nextMode === "document" && activeDoc && !activeDoc.richDoc) {
-      setBusyLabel("Extracting text for Word Studio...");
+      setBusyLabel("Menyiapkan teks Word...");
       try {
         const pages = await extractPdfPagesText(activeDoc.pdfBytes);
         const blocks = pages.flatMap((p) =>
@@ -1025,7 +1019,7 @@ export function EditPdfApp() {
 
   const handleCompileRichDocToPdf = async () => {
     if (!activeDoc?.richDoc) return;
-    setBusyLabel("Compiling PDF in Rust/WASM...");
+    setBusyLabel("Menyusun PDF...");
     try {
       const nextBytes = await pdfEngine.createDocumentPdf(activeDoc.richDoc);
       const info = await pdfEngine.inspectPdf(nextBytes);
@@ -1039,9 +1033,10 @@ export function EditPdfApp() {
         }),
         { recordHistory: true, immediateSave: true }
       );
-      showToast(`Generated ${info.pageCount}-page vector PDF via Rust/WASM!`);
+      setMode("pdf");
+      showToast(`PDF berhasil diperbarui (${info.pageCount} halaman)!`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "PDF generation failed");
+      showToast(err instanceof Error ? err.message : "Gagal menyusun PDF");
     } finally {
       setBusyLabel(null);
     }
@@ -1050,22 +1045,58 @@ export function EditPdfApp() {
   const selectedAnnotation =
     activeDoc?.annotations.find((a) => a.id === selectedAnnId) ?? null;
 
+  // Word Ribbon formatting state mirrors the currently selected text box (or active defaults)
+  const formatState = {
+    fontFamily: selectedAnnotation?.fontFamily ?? toolDefaults.fontFamily,
+    fontSize: selectedAnnotation?.fontSize ?? toolDefaults.fontSize,
+    bold: selectedAnnotation?.bold ?? toolDefaults.bold,
+    italic: selectedAnnotation?.italic ?? toolDefaults.italic,
+    underline: selectedAnnotation?.underline ?? toolDefaults.underline,
+    align: selectedAnnotation?.align ?? toolDefaults.align,
+    color: selectedAnnotation?.color ?? toolDefaults.color,
+    fillColor: selectedAnnotation?.fillColor ?? toolDefaults.fillColor,
+  };
+
+  const handleFormatChange = (patch: Partial<typeof formatState>) => {
+    setToolDefaults((prev) => ({ ...prev, ...patch }));
+    if (selectedAnnotation) {
+      mutateActiveDoc((doc) => ({
+        ...doc,
+        annotations: doc.annotations.map((a) =>
+          a.id === selectedAnnotation.id ? { ...a, ...patch } : a
+        ),
+        updatedAt: Date.now(),
+      }));
+    }
+  };
+
+  const handleDeleteAnnotation = (id: string) => {
+    mutateActiveDoc(
+      (doc) => ({
+        ...doc,
+        annotations: doc.annotations.filter((a) => a.id !== id),
+        updatedAt: Date.now(),
+      }),
+      { recordHistory: true }
+    );
+    if (selectedAnnId === id) setSelectedAnnId(null);
+  };
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#eef1f6] text-slate-900 dark:bg-[#0b1120] dark:text-slate-100">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#f0f2f5] text-slate-900 dark:bg-[#0f172a] dark:text-slate-100">
       <TopRibbon
-        docName={activeDoc?.name ?? "No Document Selected"}
+        docName={activeDoc?.name ?? "Belum ada file"}
         onRenameDoc={(name) =>
           mutateActiveDoc((doc) => ({ ...doc, name, updatedAt: Date.now() }))
         }
-        engineLabel={engineLabel}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
         mode={mode}
         onModeChange={handleModeChange}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         activeTool={activeTool}
         onToolChange={setActiveTool}
-        zoom={zoom}
-        onZoomChange={setZoom}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
@@ -1074,21 +1105,25 @@ export function EditPdfApp() {
         busyLabel={busyLabel}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
+        selectedAnnotation={selectedAnnotation}
+        formatState={formatState}
+        onFormatChange={handleFormatChange}
+        onDeleteSelected={() => selectedAnnId && handleDeleteAnnotation(selectedAnnId)}
         onNewBlankPdf={handleNewBlankPdf}
         onNewWordDoc={handleNewWordDoc}
         onUploadFiles={handleUploadFiles}
         onInsertImageFile={handleInsertImageFile}
-        onBurnAnnotations={() => void handleBurnAnnotations()}
+        onCommitEdits={() => void handleCommitEdits()}
         onDownloadPdf={() => void handleDownloadPdf()}
         onExportDocx={() => void handleExportDocx()}
         onExportMarkdown={() => void handleExportMarkdown()}
         onExportPagePng={handleExportPagePng}
         onRotatePage={(deg) =>
-          void runPageOp("Rotating page...", (b) => pdfEngine.rotatePage(b, currentPage, deg))
+          void runPageOp("Memutar halaman...", (b) => pdfEngine.rotatePage(b, currentPage, deg))
         }
         onInsertBlankPage={() =>
           void runPageOp(
-            "Inserting blank page...",
+            "Menambah halaman kosong...",
             (b) => pdfEngine.insertBlankPage(b, currentPage, 0, 0),
             currentPage + 1
           )
@@ -1096,7 +1131,7 @@ export function EditPdfApp() {
         onDuplicatePage={handleDuplicatePage}
         onDeletePage={() =>
           void runPageOp(
-            "Deleting page...",
+            "Menghapus halaman...",
             (b) => pdfEngine.deletePages(b, [currentPage]),
             Math.max(1, currentPage - 1)
           )
@@ -1110,118 +1145,122 @@ export function EditPdfApp() {
         onStampApproved={handleStampApproved}
       />
 
-      {/* Main 3-Zone Workspace */}
+      {/* Clean Microsoft Word 2-Pane Workspace (Collapsible Navigation + Paper Canvas) */}
       <div className="flex flex-1 overflow-hidden">
-        <WorkspaceSidebar
-          folders={folders}
-          documents={documents}
-          activeDocId={activeDocId}
-          selectedFolderId={selectedFolderId}
-          onSelectFolder={setSelectedFolderId}
-          onSelectDocument={(id) => {
-            setActiveDocId(id);
-            setCurrentPage(1);
-            setSelectedAnnId(null);
-            setUndoStack([]);
-            setRedoStack([]);
-          }}
-          onCreateFolder={(name, color) => void handleCreateFolder(name, color)}
-          onDeleteFolder={(id) => void handleDeleteFolder(id)}
-          onUploadFiles={(files) => void handleUploadFiles(files)}
-          onMoveDocument={(docId, folderId) => {
-            setDocuments((prev) =>
-              prev.map((d) => {
-                if (d.id !== docId) return d;
-                const updated = { ...d, folderId, updatedAt: Date.now() };
-                void workspaceStorage.saveDocument(updated);
-                return updated;
-              })
-            );
-            showToast("Moved document");
-          }}
-          onToggleStar={(docId) => {
-            setDocuments((prev) =>
-              prev.map((d) => {
-                if (d.id !== docId) return d;
-                const updated = { ...d, starred: !d.starred, updatedAt: Date.now() };
-                void workspaceStorage.saveDocument(updated);
-                return updated;
-              })
-            );
-          }}
-          onDuplicateDocument={async (docId) => {
-            const orig = documents.find((d) => d.id === docId);
-            if (!orig) return;
-            await addDocumentRecord({
-              ...orig,
-              id: uid("doc"),
-              name: `${orig.name.replace(/\.pdf$/i, "")} (Copy).pdf`,
-              pdfBytes: orig.pdfBytes.slice(),
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            });
-            showToast("Duplicated document");
-          }}
-          onDeleteDocument={async (docId) => {
-            await workspaceStorage.deleteDocument(docId);
-            const next = documents.filter((d) => d.id !== docId);
-            setDocuments(next);
-            if (activeDocId === docId) setActiveDocId(next[0]?.id ?? null);
-            await refreshStats();
-            showToast("Deleted document");
-          }}
-          onExportBackup={async () => {
-            const json = await workspaceStorage.exportWorkspaceJson();
-            downloadBlob(
-              new Blob([json], { type: "application/json" }),
-              `editpdf-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`
-            );
-            showToast("Exported workspace backup JSON");
-          }}
-          onImportBackup={async (file) => {
-            try {
-              const json = await file.text();
-              const res = await workspaceStorage.importWorkspaceJson(json);
-              const [f, d] = await Promise.all([
-                workspaceStorage.listFolders(),
-                workspaceStorage.listDocuments(),
-              ]);
-              setFolders(f);
-              setDocuments(d);
-              if (!activeDocId && d[0]) setActiveDocId(d[0].id);
+        {sidebarOpen && (
+          <WorkspaceSidebar
+            folders={folders}
+            documents={documents}
+            activeDocId={activeDocId}
+            selectedFolderId={selectedFolderId}
+            onSelectFolder={setSelectedFolderId}
+            onSelectDocument={(id) => {
+              setActiveDocId(id);
+              setCurrentPage(1);
+              setSelectedAnnId(null);
+              setUndoStack([]);
+              setRedoStack([]);
+              setMode("pdf");
+              setActiveTool("edit-pdf");
+            }}
+            onCreateFolder={(name, color) => void handleCreateFolder(name, color)}
+            onDeleteFolder={(id) => void handleDeleteFolder(id)}
+            onUploadFiles={(files) => void handleUploadFiles(files)}
+            onMoveDocument={(docId, folderId) => {
+              setDocuments((prev) =>
+                prev.map((d) => {
+                  if (d.id !== docId) return d;
+                  const updated = { ...d, folderId, updatedAt: Date.now() };
+                  void workspaceStorage.saveDocument(updated);
+                  return updated;
+                })
+              );
+              showToast("Dokumen dipindahkan");
+            }}
+            onToggleStar={(docId) => {
+              setDocuments((prev) =>
+                prev.map((d) => {
+                  if (d.id !== docId) return d;
+                  const updated = { ...d, starred: !d.starred, updatedAt: Date.now() };
+                  void workspaceStorage.saveDocument(updated);
+                  return updated;
+                })
+              );
+            }}
+            onDuplicateDocument={async (docId) => {
+              const orig = documents.find((d) => d.id === docId);
+              if (!orig) return;
+              await addDocumentRecord({
+                ...orig,
+                id: uid("doc"),
+                name: `${orig.name.replace(/\.pdf$/i, "")} (Salinan).pdf`,
+                pdfBytes: orig.pdfBytes.slice(),
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              });
+              showToast("Dokumen diduplikasi");
+            }}
+            onDeleteDocument={async (docId) => {
+              await workspaceStorage.deleteDocument(docId);
+              const next = documents.filter((d) => d.id !== docId);
+              setDocuments(next);
+              if (activeDocId === docId) setActiveDocId(next[0]?.id ?? null);
               await refreshStats();
-              showToast(`Restored ${res.folders} folders and ${res.documents} documents`);
-            } catch {
-              showToast("Invalid backup JSON file");
+              showToast("Dokumen dihapus");
+            }}
+            onExportBackup={async () => {
+              const json = await workspaceStorage.exportWorkspaceJson();
+              downloadBlob(
+                new Blob([json], { type: "application/json" }),
+                `editpdf-backup-${new Date().toISOString().slice(0, 10)}.json`
+              );
+              showToast("Backup workspace berhasil diunduh");
+            }}
+            onImportBackup={async (file) => {
+              try {
+                const json = await file.text();
+                const res = await workspaceStorage.importWorkspaceJson(json);
+                const [f, d] = await Promise.all([
+                  workspaceStorage.listFolders(),
+                  workspaceStorage.listDocuments(),
+                ]);
+                setFolders(f);
+                setDocuments(d);
+                if (!activeDocId && d[0]) setActiveDocId(d[0].id);
+                await refreshStats();
+                showToast(`Dipulihkan: ${res.folders} folder & ${res.documents} dokumen`);
+              } catch {
+                showToast("File backup JSON tidak valid");
+              }
+            }}
+            storageStats={storageStats}
+            pages={pdfInfo?.pages ?? []}
+            currentPage={currentPage}
+            onSelectPage={(p) => {
+              setCurrentPage(p);
+              if (mode !== "pdf") setMode("pdf");
+            }}
+            onRotateSpecificPage={(p) =>
+              void runPageOp("Memutar halaman...", (b) => pdfEngine.rotatePage(b, p, 90))
             }
-          }}
-          storageStats={storageStats}
-          pages={pdfInfo?.pages ?? []}
-          currentPage={currentPage}
-          onSelectPage={(p) => {
-            setCurrentPage(p);
-            if (mode !== "pdf") setMode("pdf");
-          }}
-          onRotateSpecificPage={(p) =>
-            void runPageOp("Rotating page...", (b) => pdfEngine.rotatePage(b, p, 90))
-          }
-          onDeleteSpecificPage={(p) =>
-            void runPageOp(
-              "Deleting page...",
-              (b) => pdfEngine.deletePages(b, [p]),
-              Math.max(1, p - 1)
-            )
-          }
-          onInsertBlankAfter={(p) =>
-            void runPageOp(
-              "Inserting blank page...",
-              (b) => pdfEngine.insertBlankPage(b, p, 0, 0),
-              p + 1
-            )
-          }
-        />
+            onDeleteSpecificPage={(p) =>
+              void runPageOp(
+                "Menghapus halaman...",
+                (b) => pdfEngine.deletePages(b, [p]),
+                Math.max(1, p - 1)
+              )
+            }
+            onInsertBlankAfter={(p) =>
+              void runPageOp(
+                "Menambah halaman kosong...",
+                (b) => pdfEngine.insertBlankPage(b, p, 0, 0),
+                p + 1
+              )
+            }
+          />
+        )}
 
-        {/* Center Editor Surface */}
+        {/* Center Document Sheet */}
         {activeDoc ? (
           mode === "pdf" ? (
             <PdfCanvasEditor
@@ -1253,6 +1292,7 @@ export function EditPdfApp() {
                   updatedAt: Date.now(),
                 }))
               }
+              onDeleteAnnotation={handleDeleteAnnotation}
               onRegisterPngExporter={(fn) => {
                 pngExporterRef.current = fn;
               }}
@@ -1276,77 +1316,29 @@ export function EditPdfApp() {
           )
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
-            <h2 className="text-lg font-semibold">No document open</h2>
+            <h2 className="text-lg font-semibold">Belum ada dokumen yang dibuka</h2>
             <p className="max-w-md text-sm text-slate-500">
-              Create a blank PDF, start a Word-style document, or drag and drop any PDF/DOCX file
-              into the left panel to begin.
+              Upload file PDF / Word Anda atau buat dokumen baru dari toolbar atas untuk mulai
+              mengedit.
             </p>
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={handleNewBlankPdf}
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                onClick={handleNewWordDoc}
+                className="rounded-lg bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a]"
               >
-                New Blank PDF
+                Buat Dokumen Baru
               </button>
               <button
                 type="button"
-                onClick={handleNewWordDoc}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                onClick={handleNewBlankPdf}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
-                New Word Doc
+                Buat PDF Kosong
               </button>
             </div>
           </div>
         )}
-
-        {/* Right Contextual Properties & Metadata Panel */}
-        <InspectorPanel
-          selectedAnnotation={selectedAnnotation}
-          onUpdateAnnotation={(id, patch) =>
-            mutateActiveDoc((doc) => ({
-              ...doc,
-              annotations: doc.annotations.map((a) => (a.id === id ? { ...a, ...patch } : a)),
-              updatedAt: Date.now(),
-            }))
-          }
-          onDuplicateAnnotation={(id) => {
-            const orig = activeDoc?.annotations.find((a) => a.id === id);
-            if (!orig) return;
-            const copyId = uid("ann");
-            mutateActiveDoc(
-              (doc) => ({
-                ...doc,
-                annotations: [
-                  ...doc.annotations,
-                  { ...orig, id: copyId, x: Math.min(0.9, orig.x + 0.03), y: Math.min(0.9, orig.y + 0.03) },
-                ],
-                updatedAt: Date.now(),
-              }),
-              { recordHistory: true }
-            );
-            setSelectedAnnId(copyId);
-          }}
-          onDeleteAnnotation={(id) => {
-            mutateActiveDoc(
-              (doc) => ({
-                ...doc,
-                annotations: doc.annotations.filter((a) => a.id !== id),
-                updatedAt: Date.now(),
-              }),
-              { recordHistory: true }
-            );
-            setSelectedAnnId(null);
-          }}
-          toolDefaults={toolDefaults}
-          onChangeDefaults={(patch) => setToolDefaults((prev) => ({ ...prev, ...patch }))}
-          pdfInfo={pdfInfo}
-          onSaveMetadata={async (meta: PdfMetadata) => {
-            await runPageOp("Saving PDF metadata...", (b) => pdfEngine.updateMetadata(b, meta));
-          }}
-          pendingCount={activeDoc?.annotations.length ?? 0}
-          onBurnAnnotations={() => void handleBurnAnnotations()}
-        />
       </div>
 
       {/* Modals */}
@@ -1359,7 +1351,7 @@ export function EditPdfApp() {
         open={watermarkOpen}
         onClose={() => setWatermarkOpen(false)}
         onApply={(opts) =>
-          void runPageOp("Applying watermark...", (b) =>
+          void runPageOp("Menambahkan watermark...", (b) =>
             pdfEngine.addWatermark(b, opts.text, opts.fontSize, opts.opacity, opts.angle, opts.color)
           )
         }
@@ -1373,14 +1365,13 @@ export function EditPdfApp() {
       <SplitModal
         open={splitOpen}
         pageCount={pdfInfo?.pageCount ?? activeDoc?.pageCount ?? 1}
-        docName={activeDoc?.name ?? "Document.pdf"}
+        docName={activeDoc?.name ?? "Dokumen.pdf"}
         onClose={() => setSplitOpen(false)}
         onExtract={(pages, name) => void handleExtractPages(pages, name)}
       />
 
-      {/* Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed right-5 bottom-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl ring-1 ring-white/10 dark:bg-indigo-600">
+        <div className="pointer-events-none fixed right-5 bottom-11 z-50 rounded-lg bg-[#2b579a] px-4 py-2 text-xs font-medium text-white shadow-lg">
           {toast}
         </div>
       )}

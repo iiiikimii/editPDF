@@ -6,11 +6,19 @@ import {
   ChevronRight,
   Eye,
   MessageSquare,
+  RotateCcw,
+  Trash2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 
-import type { CanvasAnnotation, EditorTool, Point } from "@/types/editor";
+import type {
+  CanvasAnnotation,
+  DetectedTextBlock,
+  EditorTool,
+  Point,
+} from "@/types/editor";
+import { extractDetectedTextBlocks } from "@/lib/pdf/text-extractor";
 
 interface PdfCanvasEditorProps {
   pdfBytes: Uint8Array;
@@ -29,12 +37,15 @@ interface PdfCanvasEditorProps {
     strokeWidth: number;
     bold: boolean;
     italic: boolean;
+    underline: boolean;
+    align: "left" | "center" | "right";
   };
   onPageChange: (page: number) => void;
   onZoomChange: (zoom: number) => void;
   onSelectAnnotation: (id: string | null) => void;
   onAddAnnotation: (ann: CanvasAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<CanvasAnnotation>) => void;
+  onDeleteAnnotation: (id: string) => void;
   onRegisterPngExporter?: (fn: () => string | null) => void;
 }
 
@@ -45,7 +56,7 @@ function makeAnnId(): string {
 function cssFontFamily(fam: CanvasAnnotation["fontFamily"]): string {
   if (fam === "Times-Roman") return 'Georgia, "Times New Roman", serif';
   if (fam === "Courier") return '"Courier New", ui-monospace, monospace';
-  return 'Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+  return 'Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
 }
 
 export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
@@ -55,8 +66,9 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [readingTint, setReadingTint] = useState(false);
+  const [detectedBlocks, setDetectedBlocks] = useState<DetectedTextBlock[]>([]);
+  const [focusId, setFocusId] = useState<string | null>(null);
 
-  // Interactive drawing / dragging states
   const [draftAnn, setDraftAnn] = useState<CanvasAnnotation | null>(null);
   const dragStateRef = useRef<{
     mode: "draw" | "move" | "resize";
@@ -65,7 +77,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     origRect?: { x: number; y: number; width: number; height: number };
   } | null>(null);
 
-  // Register PNG exporter for the active page canvas
   useEffect(() => {
     if (!props.onRegisterPngExporter) return;
     props.onRegisterPngExporter(() => {
@@ -74,7 +85,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     });
   }, [props]);
 
-  // Render active PDF page with cancellation guard (low RAM, prevents swap thrashing)
+  // Render active PDF page AND extract directly editable existing text blocks
   useEffect(() => {
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
@@ -101,7 +112,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         const page = await pdf.getPage(safePage);
         if (cancelled) return;
 
-        const baseScale = 1.25 * props.zoom;
+        const baseScale = 1.28 * props.zoom;
         const viewport = page.getViewport({ scale: baseScale });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -123,7 +134,15 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
         const task = page.render({ canvasContext: ctx, viewport });
         renderTask = task;
-        await task.promise;
+
+        const [, extracted] = await Promise.all([
+          task.promise,
+          extractDetectedTextBlocks(pdfjs, page, safePage),
+        ]);
+
+        if (!cancelled) {
+          setDetectedBlocks(extracted);
+        }
       } catch (err) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -164,38 +183,78 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   }, []);
 
   const pageAnnotations = props.annotations.filter((a) => a.page === props.currentPage);
+  const editedSourceIds = new Set(
+    pageAnnotations.map((a) => a.sourceBlockId).filter((id): id is string => Boolean(id))
+  );
+
+  // Clicking an existing text line on an uploaded PDF turns it immediately into an inline editable text box
+  const activateDetectedTextBlock = (block: DetectedTextBlock) => {
+    const id = makeAnnId();
+    props.onAddAnnotation({
+      id,
+      page: props.currentPage,
+      kind: "text",
+      sourceBlockId: block.id,
+      x: Math.max(0, block.x - 0.003),
+      y: Math.max(0, block.y - 0.002),
+      width: Math.min(1 - block.x, Math.max(block.width + 0.04, 0.14)),
+      height: Math.max(block.height + 0.008, 0.028),
+      text: block.text,
+      fontFamily: block.fontFamily,
+      fontSize: block.fontSize,
+      bold: block.bold,
+      italic: block.italic,
+      underline: false,
+      align: "left",
+      color: "#0f172a",
+      // Opaque white fill cleanly covers the old PDF text underneath both on screen and in Rust/WASM export
+      fillColor: "#ffffff",
+      opacity: 1,
+      strokeWidth: 1,
+      points: [],
+    });
+    props.onSelectAnnotation(id);
+    setFocusId(id);
+  };
+
+  const spawnNewTextAt = (pt: Point) => {
+    const id = makeAnnId();
+    props.onAddAnnotation({
+      id,
+      page: props.currentPage,
+      kind: "text",
+      x: Math.min(0.72, pt.x),
+      y: Math.min(0.92, pt.y),
+      width: 0.3,
+      height: 0.055,
+      text: "",
+      fontFamily: props.toolDefaults.fontFamily,
+      fontSize: props.toolDefaults.fontSize,
+      bold: props.toolDefaults.bold,
+      italic: props.toolDefaults.italic,
+      underline: props.toolDefaults.underline,
+      align: props.toolDefaults.align,
+      color: props.toolDefaults.color,
+      fillColor: props.toolDefaults.fillColor,
+      opacity: 1,
+      strokeWidth: 1,
+      points: [],
+    });
+    props.onSelectAnnotation(id);
+    setFocusId(id);
+  };
 
   const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target !== overlayRef.current) return;
     const pt = toNorm(e.clientX, e.clientY);
 
-    if (props.activeTool === "select") {
+    if (props.activeTool === "select" || props.activeTool === "edit-pdf") {
       props.onSelectAnnotation(null);
       return;
     }
 
     if (props.activeTool === "text") {
-      const id = makeAnnId();
-      props.onAddAnnotation({
-        id,
-        page: props.currentPage,
-        kind: "text",
-        x: Math.min(0.75, pt.x),
-        y: Math.min(0.92, pt.y),
-        width: 0.28,
-        height: 0.06,
-        text: "Type text here...",
-        fontFamily: props.toolDefaults.fontFamily,
-        fontSize: props.toolDefaults.fontSize,
-        bold: props.toolDefaults.bold,
-        italic: props.toolDefaults.italic,
-        color: props.toolDefaults.color,
-        fillColor: props.toolDefaults.fillColor,
-        opacity: 1,
-        strokeWidth: 1,
-        points: [],
-      });
-      props.onSelectAnnotation(id);
+      spawnNewTextAt(pt);
       return;
     }
 
@@ -209,7 +268,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         y: pt.y,
         width: 0.04,
         height: 0.04,
-        text: "Add reviewer comment...",
+        text: "Tulis catatan di sini...",
         fontFamily: "Helvetica",
         fontSize: 12,
         bold: false,
@@ -266,6 +325,13 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       };
       dragStateRef.current = { mode: "draw", startNorm: pt };
       setDraftAnn(nextDraft);
+    }
+  };
+
+  const handleOverlayDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== overlayRef.current) return;
+    if (props.activeTool === "edit-pdf" || props.activeTool === "select") {
+      spawnNewTextAt(toNorm(e.clientX, e.clientY));
     }
   };
 
@@ -360,32 +426,47 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   };
 
   const renderAnnotations = [...pageAnnotations, ...(draftAnn ? [draftAnn] : [])];
+  const showDirectTextTargets = props.activeTool === "edit-pdf" || props.activeTool === "select";
 
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#eef1f6] dark:bg-[#0b1120]">
-      {/* Scrollable Page Viewport */}
-      <div className="flex flex-1 items-start justify-center overflow-auto p-6 pb-20 sm:p-10 sm:pb-24">
+    <div className="flex flex-1 flex-col overflow-hidden bg-[#f0f2f5] dark:bg-[#0f172a]">
+      {/* Scrollable Word-Style Paper Workspace */}
+      <div className="flex flex-1 flex-col items-center overflow-auto px-4 py-5 sm:px-8">
+        {/* Subtle Word-style Horizontal Ruler */}
         <div
-          className="relative rounded-md bg-white shadow-[0_12px_40px_-10px_rgba(15,23,42,0.22)] ring-1 ring-slate-200/80 transition-shadow dark:ring-slate-700"
+          className="mb-2 hidden h-5 items-end justify-between rounded-sm border border-slate-200 bg-white px-2 text-[9px] text-slate-400 select-none sm:flex dark:border-slate-800 dark:bg-slate-900"
+          style={{ width: canvasSize.width }}
+        >
+          {Array.from({ length: 19 }, (_, i) => (
+            <div key={i} className="flex flex-col items-center">
+              <span>{i + 1}</span>
+              <span className="h-1.5 w-px bg-slate-300 dark:bg-slate-700" />
+            </div>
+          ))}
+        </div>
+
+        {/* Crisp Paper Sheet */}
+        <div
+          className="relative bg-white shadow-[0_4px_24px_rgba(15,23,42,0.14)] ring-1 ring-slate-300/80 dark:ring-slate-700"
           style={{ width: canvasSize.width, height: canvasSize.height }}
         >
           <canvas
             ref={canvasRef}
-            className="block rounded-md"
+            className="block"
             style={{
               filter: readingTint ? "sepia(0.14) brightness(0.97)" : undefined,
             }}
           />
 
           {rendering && (
-            <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-medium text-white">
-              Rendering...
+            <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-[#2b579a]/90 px-2.5 py-1 text-[11px] font-medium text-white shadow">
+              Memuat halaman...
             </div>
           )}
 
           {renderError && (
             <div className="absolute inset-4 flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50/95 p-4 text-center text-xs text-rose-700">
-              Could not render page preview: {renderError}
+              Gagal menampilkan pratinjau halaman: {renderError}
             </div>
           )}
 
@@ -436,20 +517,47 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             })}
           </svg>
 
-          {/* Interactive DOM Overlay Layer */}
+          {/* Interactive Overlay Layer */}
           <div
             ref={overlayRef}
             onPointerDown={handleOverlayPointerDown}
+            onDoubleClick={handleOverlayDoubleClick}
             onPointerMove={handleOverlayPointerMove}
             onPointerUp={handleOverlayPointerUp}
             className={`absolute inset-0 touch-none ${
-              props.activeTool === "select"
+              props.activeTool === "edit-pdf" || props.activeTool === "select"
                 ? "cursor-default"
                 : props.activeTool === "text"
                   ? "cursor-text"
                   : "cursor-crosshair"
             }`}
           >
+            {/* Clickable Existing Text Layer (Direct PDF Editing!) */}
+            {showDirectTextTargets &&
+              detectedBlocks.map((block) => {
+                if (editedSourceIds.has(block.id)) return null;
+                return (
+                  <button
+                    key={block.id}
+                    type="button"
+                    title="Klik untuk langsung mengedit teks PDF ini"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      activateDetectedTextBlock(block);
+                    }}
+                    style={{
+                      left: `${block.x * 100}%`,
+                      top: `${block.y * 100}%`,
+                      width: `${block.width * 100}%`,
+                      height: `${block.height * 100}%`,
+                    }}
+                    className="absolute cursor-text rounded-[2px] border border-transparent bg-transparent transition-colors hover:border-blue-400/80 hover:bg-blue-500/10"
+                  />
+                );
+              })}
+
+            {/* Live Editable Boxes, Shapes, Highlights, Signatures & Images */}
             {renderAnnotations.map((ann) => {
               if (ann.kind === "freehand" || ann.kind === "line") return null;
               const isSelected = ann.id === props.selectedId;
@@ -471,13 +579,17 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     }}
                     onPointerDown={(e) => startMove(e, ann)}
                     className={`absolute rounded-xs ${
-                      isSelected ? "ring-2 ring-indigo-500 ring-offset-1" : ""
+                      isSelected
+                        ? "ring-2 ring-[#2b579a] ring-offset-1"
+                        : ann.kind === "whiteout"
+                          ? "ring-1 ring-dashed ring-slate-300/70"
+                          : ""
                     }`}
                   >
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -495,12 +607,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       opacity: ann.opacity,
                     }}
                     onPointerDown={(e) => startMove(e, ann)}
-                    className={`absolute ${isSelected ? "ring-2 ring-indigo-500 ring-offset-1" : ""}`}
+                    className={`absolute ${
+                      isSelected ? "ring-2 ring-[#2b579a] ring-offset-1" : ""
+                    }`}
                   >
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -513,7 +627,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     key={ann.id}
                     style={{
                       ...style,
-                      minHeight: 24,
+                      minHeight: 20,
                       backgroundColor: ann.fillColor || "transparent",
                       opacity: ann.opacity,
                     }}
@@ -525,36 +639,70 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       }
                       startMove(e, ann);
                     }}
-                    className={`group absolute rounded-xs p-0.5 ${
+                    className={`group absolute rounded-[2px] ${
                       isSelected
-                        ? "ring-2 ring-indigo-500"
-                        : "hover:ring-1 hover:ring-indigo-300"
+                        ? "z-20 ring-2 ring-[#2b579a] shadow-sm"
+                        : "z-10 hover:ring-1 hover:ring-blue-400"
                     }`}
                   >
+                    {/* Tiny floating Word action handle when selected */}
                     {isSelected && (
                       <div
-                        onPointerDown={(e) => startMove(e, ann)}
-                        className="absolute -top-5 left-0 cursor-move rounded-t bg-indigo-600 px-1.5 py-0.5 text-[10px] font-medium text-white shadow"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-t-md bg-[#2b579a] px-1.5 py-0.5 text-[10px] font-medium text-white shadow"
                       >
-                        Drag
+                        <span
+                          onPointerDown={(e) => startMove(e, ann)}
+                          className="cursor-move px-0.5 select-none"
+                        >
+                          Geser
+                        </span>
+                        <span className="text-white/40">|</span>
+                        <button
+                          type="button"
+                          title={
+                            ann.sourceBlockId
+                              ? "Batalkan edit & kembalikan teks PDF asli"
+                              : "Hapus kotak teks ini"
+                          }
+                          onClick={() => props.onDeleteAnnotation(ann.id)}
+                          className="inline-flex items-center gap-0.5 rounded px-1 hover:bg-white/20"
+                        >
+                          {ann.sourceBlockId ? (
+                            <>
+                              <RotateCcw className="h-2.5 w-2.5" /> Asli
+                            </>
+                          ) : (
+                            <>
+                              <Trash2 className="h-2.5 w-2.5" /> Hapus
+                            </>
+                          )}
+                        </button>
                       </div>
                     )}
+
                     <textarea
+                      autoFocus={focusId === ann.id}
+                      onFocus={() => setFocusId(null)}
                       value={ann.text}
+                      placeholder="(Kosong = teks asli dihapus)"
                       onChange={(e) => props.onUpdateAnnotation(ann.id, { text: e.target.value })}
                       style={{
                         fontFamily: cssFontFamily(ann.fontFamily),
-                        fontSize: `${ann.fontSize * props.zoom * 1.1}px`,
+                        fontSize: `${ann.fontSize * props.zoom * 1.22}px`,
                         fontWeight: ann.bold ? 700 : 400,
                         fontStyle: ann.italic ? "italic" : "normal",
+                        textDecoration: ann.underline ? "underline" : "none",
+                        textAlign: ann.align ?? "left",
                         color: ann.color,
                       }}
-                      className="h-full w-full resize-none bg-transparent leading-snug outline-none"
+                      className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 leading-snug outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-300"
                     />
+
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -571,7 +719,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   >
                     <div
                       className={`flex h-7 w-7 cursor-move items-center justify-center rounded-full bg-amber-400 text-amber-950 shadow-md ring-2 ${
-                        isSelected ? "ring-indigo-600" : "ring-white"
+                        isSelected ? "ring-[#2b579a]" : "ring-white"
                       }`}
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
@@ -602,20 +750,22 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     style={{ ...style, opacity: ann.opacity }}
                     onPointerDown={(e) => startMove(e, ann)}
                     className={`absolute cursor-move ${
-                      isSelected ? "ring-2 ring-indigo-500 ring-offset-1" : "hover:ring-1 hover:ring-indigo-300"
+                      isSelected
+                        ? "ring-2 ring-[#2b579a] ring-offset-1"
+                        : "hover:ring-1 hover:ring-blue-400"
                     }`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={ann.imageDataUrl}
-                      alt="Placed graphic"
+                      alt="Sisipan gambar"
                       draggable={false}
-                      className="h-full w-full object-contain pointer-events-none select-none"
+                      className="pointer-events-none h-full w-full object-contain select-none"
                     />
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -628,71 +778,89 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         </div>
       </div>
 
-      {/* Floating Bottom Navigation & Zoom Pill */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95">
+      {/* Classic Microsoft Word Bottom Status Bar */}
+      <footer className="flex h-8 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-3 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+        {/* Left: Page Nav & Detected Editable Text Count */}
+        <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={props.currentPage <= 1}
             onClick={() => props.onPageChange(props.currentPage - 1)}
-            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded p-0.5 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-3.5 w-3.5" />
           </button>
           <span className="font-medium tabular-nums">
-            Page {props.currentPage} / {Math.max(1, props.pageCount)}
+            Halaman {props.currentPage} dari {Math.max(1, props.pageCount)}
           </span>
           <button
             type="button"
             disabled={props.currentPage >= props.pageCount}
             onClick={() => props.onPageChange(props.currentPage + 1)}
-            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded p-0.5 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
           >
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
+          <span className="hidden text-slate-300 sm:inline dark:text-slate-700">|</span>
+          <span className="hidden sm:inline">
+            {detectedBlocks.length > 0
+              ? `${detectedBlocks.length} baris teks PDF siap diedit`
+              : "Halaman kosong / scan gambar"}
+          </span>
+        </div>
 
-          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
+        {/* Center: Helpful Hint */}
+        <div className="hidden truncate px-3 text-slate-400 lg:block">
+          Klik teks mana saja di kertas untuk mengedit • Double-klik ruang kosong untuk menambah teks
+        </div>
+
+        {/* Right: Comfort Tint & Word Zoom Slider */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setReadingTint((v) => !v)}
+            className={`hidden items-center gap-1 rounded px-1.5 py-0.5 sm:inline-flex ${
+              readingTint
+                ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                : "hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Eye className="h-3 w-3" />
+            Nyaman Baca
+          </button>
 
           <button
             type="button"
-            onClick={() => props.onZoomChange(Math.max(0.5, Number((props.zoom - 0.15).toFixed(2))))}
-            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            onClick={() => props.onZoomChange(Math.max(0.5, Number((props.zoom - 0.1).toFixed(2))))}
+            className="rounded p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <input
+            type="range"
+            min={0.5}
+            max={2.2}
+            step={0.05}
+            value={props.zoom}
+            onChange={(e) => props.onZoomChange(Number(e.target.value))}
+            className="w-20 accent-[#2b579a]"
+          />
+          <button
+            type="button"
+            onClick={() => props.onZoomChange(Math.min(2.2, Number((props.zoom + 0.1).toFixed(2))))}
+            className="rounded p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => props.onZoomChange(1)}
-            title="Reset zoom to 100%"
-            className="min-w-[44px] rounded-md px-1.5 py-0.5 font-semibold tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-w-[38px] text-right font-semibold tabular-nums hover:text-[#2b579a]"
           >
             {Math.round(props.zoom * 100)}%
           </button>
-          <button
-            type="button"
-            onClick={() => props.onZoomChange(Math.min(2.5, Number((props.zoom + 0.15).toFixed(2))))}
-            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-
-          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-
-          <button
-            type="button"
-            onClick={() => setReadingTint((v) => !v)}
-            title="Toggle warm reading paper tint"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
-              readingTint
-                ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
-                : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Comfort Tint
-          </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }
