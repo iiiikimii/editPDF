@@ -11,6 +11,7 @@ import {
   CopyPlus,
   Download,
   Eraser,
+  Eye,
   EyeOff,
   FileCode2,
   FileDown,
@@ -34,6 +35,7 @@ import {
   RotateCw,
   Save,
   Scissors,
+  Search,
   Square,
   Stamp,
   StickyNote,
@@ -57,6 +59,10 @@ interface TopRibbonProps {
   onTabChange: (tab: RibbonTab) => void;
   activeTool: EditorTool;
   onToolChange: (tool: EditorTool) => void;
+  showGuides: boolean;
+  onToggleGuides: () => void;
+  findOpen: boolean;
+  onToggleFind: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -65,7 +71,6 @@ interface TopRibbonProps {
   busyLabel: string | null;
   darkMode: boolean;
   onToggleDark: () => void;
-  // Word-style active text formatting (reflects selected annotation OR active tool defaults)
   selectedAnnotation: CanvasAnnotation | null;
   formatState: {
     fontFamily: "Helvetica" | "Times-Roman" | "Courier";
@@ -79,7 +84,6 @@ interface TopRibbonProps {
   };
   onFormatChange: (patch: Partial<TopRibbonProps["formatState"]>) => void;
   onDeleteSelected: () => void;
-  // Document actions
   onNewBlankPdf: () => void;
   onNewWordDoc: () => void;
   onUploadFiles: (files: FileList | null) => void;
@@ -102,7 +106,8 @@ interface TopRibbonProps {
   onStampApproved: () => void;
 }
 
-const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48];
+const BASE_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48];
+const QUICK_COLORS = ["#0f172a", "#2b579a", "#dc2626", "#0d9488", "#64748b"];
 const TABS: Array<{ id: RibbonTab; label: string }> = [
   { id: "home", label: "Beranda" },
   { id: "insert", label: "Sisipkan" },
@@ -112,8 +117,8 @@ const TABS: Array<{ id: RibbonTab; label: string }> = [
 
 function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-between border-r border-slate-200 px-3 last:border-r-0 dark:border-slate-700/80">
-      <div className="flex items-center gap-1.5">{children}</div>
+    <div className="flex flex-col items-center justify-between border-r border-slate-200 px-2.5 last:border-r-0 dark:border-slate-700/80">
+      <div className="flex items-center gap-1">{children}</div>
       <span className="mt-1 text-[10px] font-medium tracking-wide text-slate-400 select-none">
         {label}
       </span>
@@ -144,7 +149,7 @@ function BigRibbonBtn({
       disabled={disabled}
       title={title ?? label}
       onClick={onClick}
-      className={`flex min-w-[60px] flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition select-none disabled:opacity-35 ${
+      className={`flex min-w-[56px] flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition select-none disabled:opacity-35 ${
         primary
           ? "bg-[#2b579a] text-white shadow-xs hover:bg-[#1e437a]"
           : active
@@ -197,11 +202,15 @@ export function TopRibbon(props: TopRibbonProps) {
     props.onToolChange(tool);
   };
 
+  // Ensure detected arbitrary PDF font sizes (e.g. 13pt or 15pt) always appear in the dropdown
+  const sizeOptions = Array.from(
+    new Set([...BASE_FONT_SIZES, Math.round(props.formatState.fontSize)])
+  ).sort((a, b) => a - b);
+
   return (
     <header className="z-30 flex flex-col shadow-xs">
       {/* Row 1: Classic Microsoft Word Blue Title Bar */}
       <div className="flex h-11 items-center justify-between gap-3 bg-[#2b579a] px-3 text-white dark:bg-[#1a365d]">
-        {/* Left Quick Access Toolbar */}
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -244,7 +253,7 @@ export function TopRibbon(props: TopRibbonProps) {
             <button
               type="button"
               onClick={props.onCommitEdits}
-              title="Simpan permanen perubahan ke dalam PDF"
+              title="Simpan permanen perubahan ke PDF (Ctrl+S)"
               className="ml-1 inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/25"
             >
               <Save className="h-3.5 w-3.5" />
@@ -253,7 +262,7 @@ export function TopRibbon(props: TopRibbonProps) {
           )}
         </div>
 
-        {/* Center Editable Document Title (just like Word) */}
+        {/* Center Editable Document Title */}
         <div className="flex min-w-0 flex-1 items-center justify-center">
           <input
             value={props.docName}
@@ -322,12 +331,11 @@ export function TopRibbon(props: TopRibbonProps) {
           ))}
         </div>
 
-        {/* Helpful, unambiguous mode indicator */}
         <div className="hidden items-center gap-2 text-[11px] text-slate-500 md:flex dark:text-slate-400">
           {props.mode === "pdf" ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-0.5 font-medium text-[#2b579a] dark:bg-blue-500/15 dark:text-blue-300">
               <MousePointerClick className="h-3 w-3" />
-              Mode Edit PDF: Klik teks mana saja pada PDF untuk mengubahnya
+              Klik kotak teks mana saja di PDF untuk mengedit langsung
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-2.5 py-0.5 font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
@@ -354,11 +362,11 @@ export function TopRibbon(props: TopRibbonProps) {
                 icon={FilePlus}
                 label="Baru"
                 onClick={props.onNewWordDoc}
-                title="Buat dokumen kosong baru seperti Microsoft Word"
+                title="Buat dokumen kosong baru ala Microsoft Word"
               />
             </RibbonGroup>
 
-            <RibbonGroup label="Alat Edit">
+            <RibbonGroup label="Edit PDF">
               <BigRibbonBtn
                 icon={MousePointerClick}
                 label="Edit Teks"
@@ -402,17 +410,42 @@ export function TopRibbon(props: TopRibbonProps) {
                   </select>
 
                   <select
-                    value={props.formatState.fontSize}
+                    value={Math.round(props.formatState.fontSize)}
                     onChange={(e) => props.onFormatChange({ fontSize: Number(e.target.value) })}
                     title="Ukuran Huruf"
                     className="h-7 w-14 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs text-slate-800 outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
-                    {FONT_SIZES.map((sz) => (
+                    {sizeOptions.map((sz) => (
                       <option key={sz} value={sz}>
                         {sz}
                       </option>
                     ))}
                   </select>
+
+                  <button
+                    type="button"
+                    title="Perkecil ukuran huruf"
+                    onClick={() =>
+                      props.onFormatChange({
+                        fontSize: Math.max(8, Math.round(props.formatState.fontSize) - 1),
+                      })
+                    }
+                    className="flex h-7 w-6 items-center justify-center rounded border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    title="Perbesar ukuran huruf"
+                    onClick={() =>
+                      props.onFormatChange({
+                        fontSize: Math.min(72, Math.round(props.formatState.fontSize) + 1),
+                      })
+                    }
+                    className="flex h-7 w-6 items-center justify-center rounded border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    A+
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-0.5">
@@ -420,57 +453,52 @@ export function TopRibbon(props: TopRibbonProps) {
                     icon={Bold}
                     active={props.formatState.bold}
                     onClick={() => props.onFormatChange({ bold: !props.formatState.bold })}
-                    title="Tebal / Bold"
+                    title="Tebal / Bold (Ctrl+B)"
                   />
                   <SmallIconBtn
                     icon={Italic}
                     active={props.formatState.italic}
                     onClick={() => props.onFormatChange({ italic: !props.formatState.italic })}
-                    title="Miring / Italic"
+                    title="Miring / Italic (Ctrl+I)"
                   />
                   <SmallIconBtn
                     icon={Underline}
                     active={props.formatState.underline}
                     onClick={() => props.onFormatChange({ underline: !props.formatState.underline })}
-                    title="Garis Bawah / Underline"
+                    title="Garis Bawah / Underline (Ctrl+U)"
                   />
 
                   <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
 
-                  <label
-                    title="Warna Teks"
-                    className="flex h-7 cursor-pointer items-center gap-1 rounded-md px-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  >
-                    <span className="text-xs font-bold leading-none">A</span>
+                  {/* 1-Click Quick Color Swatches + Custom Picker */}
+                  <div className="flex items-center gap-1">
+                    {QUICK_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        title={`Warna teks ${hex}`}
+                        onClick={() => props.onFormatChange({ color: hex })}
+                        className={`h-4 w-4 rounded-full border transition ${
+                          props.formatState.color.toLowerCase() === hex
+                            ? "scale-110 ring-2 ring-[#2b579a] ring-offset-1"
+                            : "border-slate-300 dark:border-slate-600"
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
                     <input
                       type="color"
+                      title="Pilih warna teks lainnya"
                       value={props.formatState.color}
                       onChange={(e) => props.onFormatChange({ color: e.target.value })}
-                      className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                      className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
                     />
-                  </label>
-
-                  <button
-                    type="button"
-                    title="Toggle latar putih di belakang teks (untuk menimpa teks lama PDF)"
-                    onClick={() =>
-                      props.onFormatChange({
-                        fillColor: props.formatState.fillColor === "#ffffff" ? "" : "#ffffff",
-                      })
-                    }
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
-                      props.formatState.fillColor === "#ffffff"
-                        ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25 dark:text-blue-300"
-                        : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    Latar Putih
-                  </button>
+                  </div>
                 </div>
               </div>
             </RibbonGroup>
 
-            {/* Paragraph Alignment */}
+            {/* Paragraph Alignment & Mode */}
             <RibbonGroup label="Paragraf">
               <div className="flex flex-col gap-1">
                 <div className="flex items-center gap-0.5">
@@ -492,15 +520,31 @@ export function TopRibbon(props: TopRibbonProps) {
                     onClick={() => props.onFormatChange({ align: "right" })}
                     title="Rata Kanan"
                   />
+                  <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
+                  <button
+                    type="button"
+                    title="Toggle latar penutup di belakang teks"
+                    onClick={() =>
+                      props.onFormatChange({
+                        fillColor: props.formatState.fillColor ? "" : "#ffffff",
+                      })
+                    }
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                      props.formatState.fillColor
+                        ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25 dark:text-blue-300"
+                        : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    Tutup Latar
+                  </button>
                 </div>
-                <div className="flex items-center gap-0.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() =>
                       props.onModeChange(props.mode === "pdf" ? "document" : "pdf")
                     }
                     className="rounded px-2 py-0.5 text-[10px] font-semibold text-[#2b579a] hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-500/15"
-                    title="Beralih antara Edit PDF Asli dan Mode Ketik Dokumen Word"
                   >
                     {props.mode === "pdf" ? "Mode Ketik Word →" : "← Kembali ke PDF"}
                   </button>
@@ -508,13 +552,21 @@ export function TopRibbon(props: TopRibbonProps) {
               </div>
             </RibbonGroup>
 
-            {/* Quick Extras */}
-            <RibbonGroup label="Aksi Cepat">
+            {/* Word-Style Editing & Find/Replace Group */}
+            <RibbonGroup label="Penyuntingan">
               <BigRibbonBtn
-                icon={Highlighter}
-                label="Stabilo"
-                active={props.mode === "pdf" && props.activeTool === "highlight"}
-                onClick={() => pickPdfTool("highlight")}
+                icon={Search}
+                label="Cari & Ganti"
+                active={props.findOpen}
+                onClick={props.onToggleFind}
+                title="Cari dan ganti teks langsung pada halaman PDF (Ctrl+F)"
+              />
+              <BigRibbonBtn
+                icon={Eye}
+                label="Garis Teks"
+                active={props.showGuides}
+                onClick={props.onToggleGuides}
+                title="Tampilkan atau sembunyikan kotak bantu teks yang bisa diedit"
               />
               <BigRibbonBtn
                 icon={PenTool}
@@ -699,7 +751,6 @@ export function TopRibbon(props: TopRibbonProps) {
         )}
       </div>
 
-      {/* Hidden inputs */}
       <input
         ref={uploadInputRef}
         type="file"

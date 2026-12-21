@@ -1,13 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Maximize2,
   MessageSquare,
+  Replace,
   RotateCcw,
+  Search,
   Trash2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -18,7 +22,10 @@ import type {
   EditorTool,
   Point,
 } from "@/types/editor";
-import { extractDetectedTextBlocks } from "@/lib/pdf/text-extractor";
+import {
+  extractDetectedTextBlocks,
+  sampleBlockColorsFromCanvas,
+} from "@/lib/pdf/text-extractor";
 
 interface PdfCanvasEditorProps {
   pdfBytes: Uint8Array;
@@ -26,6 +33,9 @@ interface PdfCanvasEditorProps {
   pageCount: number;
   zoom: number;
   activeTool: EditorTool;
+  showGuides: boolean;
+  findOpen: boolean;
+  onCloseFind: () => void;
   annotations: CanvasAnnotation[];
   selectedId: string | null;
   toolDefaults: {
@@ -44,10 +54,14 @@ interface PdfCanvasEditorProps {
   onZoomChange: (zoom: number) => void;
   onSelectAnnotation: (id: string | null) => void;
   onAddAnnotation: (ann: CanvasAnnotation) => void;
+  onBatchAddAnnotations: (anns: CanvasAnnotation[]) => void;
   onUpdateAnnotation: (id: string, patch: Partial<CanvasAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onNotify: (msg: string) => void;
   onRegisterPngExporter?: (fn: () => string | null) => void;
 }
+
+const BASE_PDF_SCALE = 1.28;
 
 function makeAnnId(): string {
   return `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -60,14 +74,21 @@ function cssFontFamily(fam: CanvasAnnotation["fontFamily"]): string {
 }
 
 export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 595, height: 842 });
+  const [basePageWidth, setBasePageWidth] = useState(595);
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [readingTint, setReadingTint] = useState(false);
   const [detectedBlocks, setDetectedBlocks] = useState<DetectedTextBlock[]>([]);
   const [focusId, setFocusId] = useState<string | null>(null);
+  const [pageInput, setPageInput] = useState(String(props.currentPage));
+
+  // Find & Replace state
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
 
   const [draftAnn, setDraftAnn] = useState<CanvasAnnotation | null>(null);
   const dragStateRef = useRef<{
@@ -76,6 +97,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     startNorm: Point;
     origRect?: { x: number; y: number; width: number; height: number };
   } | null>(null);
+
+  useEffect(() => {
+    setPageInput(String(props.currentPage));
+  }, [props.currentPage]);
 
   useEffect(() => {
     if (!props.onRegisterPngExporter) return;
@@ -112,8 +137,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         const page = await pdf.getPage(safePage);
         if (cancelled) return;
 
-        const baseScale = 1.28 * props.zoom;
-        const viewport = page.getViewport({ scale: baseScale });
+        const baseVp = page.getViewport({ scale: BASE_PDF_SCALE });
+        setBasePageWidth(baseVp.width);
+
+        const viewport = page.getViewport({ scale: BASE_PDF_SCALE * props.zoom });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
         const canvas = canvasRef.current;
@@ -128,7 +155,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           height: Math.floor(viewport.height),
         });
 
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -183,38 +210,109 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   }, []);
 
   const pageAnnotations = props.annotations.filter((a) => a.page === props.currentPage);
-  const editedSourceIds = new Set(
-    pageAnnotations.map((a) => a.sourceBlockId).filter((id): id is string => Boolean(id))
+  const editedSourceIds = useMemo(
+    () =>
+      new Set(
+        pageAnnotations.map((a) => a.sourceBlockId).filter((id): id is string => Boolean(id))
+      ),
+    [pageAnnotations]
   );
 
-  // Clicking an existing text line on an uploaded PDF turns it immediately into an inline editable text box
+  // Build an editable text annotation from a detected original PDF text block,
+  // auto-sampling both background color and text color from the rendered PDF canvas!
+  const buildAnnotationFromDetected = useCallback(
+    (block: DetectedTextBlock, overrideText?: string): CanvasAnnotation => {
+      const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, block);
+      const x = Math.max(0, block.x - 0.002);
+      const y = Math.max(0, block.y - 0.002);
+      const width = Math.min(1 - x, Math.max(block.width + 0.04, 0.14));
+      const height = Math.max(block.height + 0.008, 0.026);
+      return {
+        id: makeAnnId(),
+        page: props.currentPage,
+        kind: "text",
+        sourceBlockId: block.id,
+        x,
+        y,
+        width,
+        height,
+        coverRect: {
+          x: block.x,
+          y: block.y,
+          width: block.width,
+          height: block.height,
+          color: bgColor,
+        },
+        text: overrideText ?? block.text,
+        fontFamily: block.fontFamily,
+        fontSize: block.fontSize,
+        bold: block.bold,
+        italic: block.italic,
+        underline: false,
+        align: "left",
+        color: textColor,
+        fillColor: bgColor,
+        opacity: 1,
+        strokeWidth: 1,
+        points: [],
+      };
+    },
+    [props.currentPage]
+  );
+
   const activateDetectedTextBlock = (block: DetectedTextBlock) => {
-    const id = makeAnnId();
-    props.onAddAnnotation({
-      id,
-      page: props.currentPage,
-      kind: "text",
-      sourceBlockId: block.id,
-      x: Math.max(0, block.x - 0.003),
-      y: Math.max(0, block.y - 0.002),
-      width: Math.min(1 - block.x, Math.max(block.width + 0.04, 0.14)),
-      height: Math.max(block.height + 0.008, 0.028),
-      text: block.text,
-      fontFamily: block.fontFamily,
-      fontSize: block.fontSize,
-      bold: block.bold,
-      italic: block.italic,
-      underline: false,
-      align: "left",
-      color: "#0f172a",
-      // Opaque white fill cleanly covers the old PDF text underneath both on screen and in Rust/WASM export
-      fillColor: "#ffffff",
-      opacity: 1,
-      strokeWidth: 1,
-      points: [],
-    });
-    props.onSelectAnnotation(id);
-    setFocusId(id);
+    const ann = buildAnnotationFromDetected(block);
+    props.onAddAnnotation(ann);
+    props.onSelectAnnotation(ann.id);
+    setFocusId(ann.id);
+  };
+
+  // Find & Replace across the active page (both unedited PDF text & existing edited boxes)
+  const matchedBlockIds = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return new Set<string>();
+    return new Set(
+      detectedBlocks
+        .filter((b) => !editedSourceIds.has(b.id) && b.text.toLowerCase().includes(q))
+        .map((b) => b.id)
+    );
+  }, [findQuery, detectedBlocks, editedSourceIds]);
+
+  const handleReplaceAllOnPage = () => {
+    const q = findQuery.trim();
+    if (!q) return;
+    const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    const newAnns: CanvasAnnotation[] = [];
+    let count = 0;
+
+    // 1. Replace inside existing edited text annotations on this page
+    for (const ann of pageAnnotations) {
+      if (ann.kind === "text" && regex.test(ann.text)) {
+        const nextText = ann.text.replace(regex, replaceQuery);
+        props.onUpdateAnnotation(ann.id, { text: nextText });
+        count++;
+      }
+    }
+
+    // 2. Replace inside untouched original PDF text lines on this page
+    for (const block of detectedBlocks) {
+      if (editedSourceIds.has(block.id)) continue;
+      if (regex.test(block.text)) {
+        const replaced = block.text.replace(regex, replaceQuery);
+        newAnns.push(buildAnnotationFromDetected(block, replaced));
+        count++;
+      }
+    }
+
+    if (newAnns.length > 0) {
+      props.onBatchAddAnnotations(newAnns);
+    }
+
+    if (count > 0) {
+      props.onNotify(`Berhasil mengganti "${q}" di ${count} baris pada halaman ${props.currentPage}`);
+    } else {
+      props.onNotify(`Teks "${q}" tidak ditemukan di halaman ini`);
+    }
   };
 
   const spawnNewTextAt = (pt: Point) => {
@@ -226,7 +324,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       x: Math.min(0.72, pt.x),
       y: Math.min(0.92, pt.y),
       width: 0.3,
-      height: 0.055,
+      height: 0.052,
       text: "",
       fontFamily: props.toolDefaults.fontFamily,
       fontSize: props.toolDefaults.fontSize,
@@ -283,7 +381,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       return;
     }
 
-    // Drag-to-draw tools
     if (
       props.activeTool === "highlight" ||
       props.activeTool === "whiteout" ||
@@ -425,13 +522,79 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     };
   };
 
+  const handleFitWidth = () => {
+    const containerW = scrollContainerRef.current?.clientWidth ?? 900;
+    const targetZoom = Math.max(0.55, Math.min(2.0, (containerW - 72) / Math.max(300, basePageWidth)));
+    props.onZoomChange(Number(targetZoom.toFixed(2)));
+  };
+
   const renderAnnotations = [...pageAnnotations, ...(draftAnn ? [draftAnn] : [])];
   const showDirectTextTargets = props.activeTool === "edit-pdf" || props.activeTool === "select";
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-[#f0f2f5] dark:bg-[#0f172a]">
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#f0f2f5] dark:bg-[#0f172a]">
+      {/* Word-style Floating Find & Replace Bar (Ctrl+F) */}
+      {props.findOpen && (
+        <div className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50/95 px-4 py-2 text-xs shadow-xs dark:border-blue-500/30 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                autoFocus
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                placeholder="Cari teks di halaman ini..."
+                className="w-48 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+
+            <div className="relative">
+              <Replace className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                value={replaceQuery}
+                onChange={(e) => setReplaceQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleReplaceAllOnPage();
+                }}
+                placeholder="Ganti dengan..."
+                className="w-48 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={!findQuery.trim()}
+              onClick={handleReplaceAllOnPage}
+              className="rounded-md bg-[#2b579a] px-3 py-1 font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
+            >
+              Ganti Semua ({matchedBlockIds.size})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={props.onCloseFind}
+            className="rounded p-1 text-slate-500 hover:bg-white/70 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Helpful notice for scanned / image-only PDFs */}
+      {!rendering && detectedBlocks.length === 0 && !renderError && (
+        <div className="flex items-center justify-center border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          Halaman ini kosong atau berupa gambar/scan. Gunakan <strong>Tambah Teks</strong>,{" "}
+          <strong>Hapus Area</strong>, atau <strong>Tanda Tangan</strong> di toolbar atas untuk
+          mengeditnya.
+        </div>
+      )}
+
       {/* Scrollable Word-Style Paper Workspace */}
-      <div className="flex flex-1 flex-col items-center overflow-auto px-4 py-5 sm:px-8">
+      <div
+        ref={scrollContainerRef}
+        className="flex flex-1 flex-col items-center overflow-auto px-4 py-5 sm:px-8"
+      >
         {/* Subtle Word-style Horizontal Ruler */}
         <div
           className="mb-2 hidden h-5 items-end justify-between rounded-sm border border-slate-200 bg-white px-2 text-[9px] text-slate-400 select-none sm:flex dark:border-slate-800 dark:bg-slate-900"
@@ -469,6 +632,26 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               Gagal menampilkan pratinjau halaman: {renderError}
             </div>
           )}
+
+          {/* Original-Text Cover Layer: keeps erased original PDF text covered even when edited box is moved */}
+          <div className="pointer-events-none absolute inset-0">
+            {pageAnnotations.map((ann) => {
+              if (!ann.coverRect) return null;
+              return (
+                <div
+                  key={`${ann.id}_cover`}
+                  style={{
+                    left: `${Math.max(0, ann.coverRect.x - 0.003) * 100}%`,
+                    top: `${Math.max(0, ann.coverRect.y - 0.002) * 100}%`,
+                    width: `${Math.min(1, ann.coverRect.width + 0.006) * 100}%`,
+                    height: `${Math.min(1, ann.coverRect.height + 0.005) * 100}%`,
+                    backgroundColor: ann.coverRect.color || "#ffffff",
+                  }}
+                  className="absolute"
+                />
+              );
+            })}
+          </div>
 
           {/* SVG Vector Layer (Freehand & Lines) */}
           <svg
@@ -536,6 +719,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             {showDirectTextTargets &&
               detectedBlocks.map((block) => {
                 if (editedSourceIds.has(block.id)) return null;
+                const isSearchMatch = matchedBlockIds.has(block.id);
                 return (
                   <button
                     key={block.id}
@@ -552,7 +736,13 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       width: `${block.width * 100}%`,
                       height: `${block.height * 100}%`,
                     }}
-                    className="absolute cursor-text rounded-[2px] border border-transparent bg-transparent transition-colors hover:border-blue-400/80 hover:bg-blue-500/10"
+                    className={`absolute cursor-text rounded-[2px] border transition-colors ${
+                      isSearchMatch
+                        ? "border-amber-500 bg-amber-300/40"
+                        : props.showGuides
+                          ? "border-dashed border-blue-400/45 bg-blue-500/[0.03] hover:border-solid hover:border-[#2b579a] hover:bg-blue-500/12"
+                          : "border-transparent bg-transparent hover:border-blue-400/80 hover:bg-blue-500/10"
+                    }`}
                   />
                 );
               })}
@@ -645,7 +835,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                         : "z-10 hover:ring-1 hover:ring-blue-400"
                     }`}
                   >
-                    {/* Tiny floating Word action handle when selected */}
                     {isSelected && (
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
@@ -686,17 +875,26 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       onFocus={() => setFocusId(null)}
                       value={ann.text}
                       placeholder="(Kosong = teks asli dihapus)"
-                      onChange={(e) => props.onUpdateAnnotation(ann.id, { text: e.target.value })}
+                      onChange={(e) => {
+                        const el = e.currentTarget;
+                        const neededNormH =
+                          (el.scrollHeight + 4) / Math.max(1, canvasSize.height);
+                        const patch: Partial<CanvasAnnotation> = { text: el.value };
+                        if (neededNormH > ann.height) {
+                          patch.height = Math.min(1 - ann.y, neededNormH);
+                        }
+                        props.onUpdateAnnotation(ann.id, patch);
+                      }}
                       style={{
                         fontFamily: cssFontFamily(ann.fontFamily),
-                        fontSize: `${ann.fontSize * props.zoom * 1.22}px`,
+                        fontSize: `${ann.fontSize * props.zoom * BASE_PDF_SCALE}px`,
                         fontWeight: ann.bold ? 700 : 400,
                         fontStyle: ann.italic ? "italic" : "normal",
                         textDecoration: ann.underline ? "underline" : "none",
                         textAlign: ann.align ?? "left",
                         color: ann.color,
                       }}
-                      className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 leading-snug outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-300"
+                      className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 leading-tight outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
                     />
 
                     {isSelected && (
@@ -780,8 +978,8 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
       {/* Classic Microsoft Word Bottom Status Bar */}
       <footer className="flex h-8 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-3 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-        {/* Left: Page Nav & Detected Editable Text Count */}
-        <div className="flex items-center gap-2">
+        {/* Left: Page Quick-Jump & Detected Text Count */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={props.currentPage <= 1}
@@ -790,8 +988,30 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
-          <span className="font-medium tabular-nums">
-            Halaman {props.currentPage} dari {Math.max(1, props.pageCount)}
+          <span className="flex items-center gap-1 font-medium">
+            Hal.
+            <input
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const n = parseInt(pageInput, 10);
+                if (!Number.isNaN(n)) {
+                  props.onPageChange(Math.max(1, Math.min(props.pageCount, n)));
+                } else {
+                  setPageInput(String(props.currentPage));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  const n = parseInt(pageInput, 10);
+                  if (!Number.isNaN(n)) {
+                    props.onPageChange(Math.max(1, Math.min(props.pageCount, n)));
+                  }
+                }
+              }}
+              className="w-8 rounded border border-slate-200 bg-slate-50 px-1 text-center text-[11px] tabular-nums outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900"
+            />
+            / {Math.max(1, props.pageCount)}
           </span>
           <button
             type="button"
@@ -804,18 +1024,18 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           <span className="hidden text-slate-300 sm:inline dark:text-slate-700">|</span>
           <span className="hidden sm:inline">
             {detectedBlocks.length > 0
-              ? `${detectedBlocks.length} baris teks PDF siap diedit`
-              : "Halaman kosong / scan gambar"}
+              ? `${detectedBlocks.length} baris teks siap diedit`
+              : "Halaman kosong / scan"}
           </span>
         </div>
 
         {/* Center: Helpful Hint */}
         <div className="hidden truncate px-3 text-slate-400 lg:block">
-          Klik teks mana saja di kertas untuk mengedit • Double-klik ruang kosong untuk menambah teks
+          Klik teks berkotak biru putus-putus untuk edit langsung • Ctrl+F untuk Cari &amp; Ganti
         </div>
 
-        {/* Right: Comfort Tint & Word Zoom Slider */}
-        <div className="flex items-center gap-2">
+        {/* Right: Comfort Tint, Fit Width & Word Zoom Slider */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setReadingTint((v) => !v)}
@@ -827,6 +1047,16 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           >
             <Eye className="h-3 w-3" />
             Nyaman Baca
+          </button>
+
+          <button
+            type="button"
+            onClick={handleFitWidth}
+            title="Sesuaikan lebar kertas ke layar"
+            className="hidden items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-100 md:inline-flex dark:hover:bg-slate-800"
+          >
+            <Maximize2 className="h-3 w-3" />
+            Pas Layar
           </button>
 
           <button
@@ -843,7 +1073,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             step={0.05}
             value={props.zoom}
             onChange={(e) => props.onZoomChange(Number(e.target.value))}
-            className="w-20 accent-[#2b579a]"
+            className="w-16 accent-[#2b579a] sm:w-20"
           />
           <button
             type="button"
@@ -855,7 +1085,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           <button
             type="button"
             onClick={() => props.onZoomChange(1)}
-            className="min-w-[38px] text-right font-semibold tabular-nums hover:text-[#2b579a]"
+            className="min-w-[36px] text-right font-semibold tabular-nums hover:text-[#2b579a]"
           >
             {Math.round(props.zoom * 100)}%
           </button>

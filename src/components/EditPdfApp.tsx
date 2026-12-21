@@ -141,6 +141,8 @@ export function EditPdfApp() {
   const [mode, setMode] = useState<EditorMode>("pdf");
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
   const [activeTool, setActiveTool] = useState<EditorTool>("edit-pdf");
+  const [showGuides, setShowGuides] = useState(true);
+  const [findOpen, setFindOpen] = useState(false);
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
 
@@ -355,12 +357,52 @@ export function EditPdfApp() {
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !inInput) {
+      if (mod && key === "f") {
+        e.preventDefault();
+        if (mode !== "pdf") setMode("pdf");
+        setFindOpen((v) => !v);
+        return;
+      }
+
+      if (mod && key === "s") {
+        e.preventDefault();
+        if (mode === "pdf" && activeDoc && activeDoc.annotations.length > 0) {
+          void handleCommitEdits();
+        } else {
+          showToast("Dokumen tersimpan otomatis di perangkat Anda");
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (findOpen) setFindOpen(false);
+        else setSelectedAnnId(null);
+        return;
+      }
+
+      if (mod && selectedAnnId && (key === "b" || key === "i" || key === "u")) {
+        e.preventDefault();
+        mutateActiveDoc((doc) => ({
+          ...doc,
+          annotations: doc.annotations.map((a) => {
+            if (a.id !== selectedAnnId) return a;
+            if (key === "b") return { ...a, bold: !a.bold };
+            if (key === "i") return { ...a, italic: !a.italic };
+            return { ...a, underline: !a.underline };
+          }),
+          updatedAt: Date.now(),
+        }));
+        return;
+      }
+
+      if (mod && key === "z" && !inInput) {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y" && !inInput) {
+      } else if (mod && key === "y" && !inInput) {
         e.preventDefault();
         handleRedo();
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedAnnId && !inInput) {
@@ -378,7 +420,7 @@ export function EditPdfApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo, selectedAnnId, mutateActiveDoc]);
+  }, [handleUndo, handleRedo, selectedAnnId, mutateActiveDoc, mode, activeDoc, findOpen, showToast]);
 
   /* ----------------------------- Folder Actions ----------------------------- */
 
@@ -1097,6 +1139,13 @@ export function EditPdfApp() {
         onTabChange={setActiveTab}
         activeTool={activeTool}
         onToolChange={setActiveTool}
+        showGuides={showGuides}
+        onToggleGuides={() => setShowGuides((v) => !v)}
+        findOpen={findOpen}
+        onToggleFind={() => {
+          if (mode !== "pdf") setMode("pdf");
+          setFindOpen((v) => !v);
+        }}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
@@ -1269,6 +1318,9 @@ export function EditPdfApp() {
               pageCount={pdfInfo?.pageCount ?? activeDoc.pageCount}
               zoom={zoom}
               activeTool={activeTool}
+              showGuides={showGuides}
+              findOpen={findOpen}
+              onCloseFind={() => setFindOpen(false)}
               annotations={activeDoc.annotations}
               selectedId={selectedAnnId}
               toolDefaults={toolDefaults}
@@ -1285,6 +1337,16 @@ export function EditPdfApp() {
                   { recordHistory: true }
                 )
               }
+              onBatchAddAnnotations={(anns) =>
+                mutateActiveDoc(
+                  (doc) => ({
+                    ...doc,
+                    annotations: [...doc.annotations, ...anns],
+                    updatedAt: Date.now(),
+                  }),
+                  { recordHistory: true }
+                )
+              }
               onUpdateAnnotation={(id, patch) =>
                 mutateActiveDoc((doc) => ({
                   ...doc,
@@ -1293,6 +1355,7 @@ export function EditPdfApp() {
                 }))
               }
               onDeleteAnnotation={handleDeleteAnnotation}
+              onNotify={showToast}
               onRegisterPngExporter={(fn) => {
                 pngExporterRef.current = fn;
               }}
