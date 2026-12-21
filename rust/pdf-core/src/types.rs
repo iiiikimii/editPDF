@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    pub page_number: u32,
+    pub width: f32,
+    pub height: f32,
+    pub rotation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfMetadata {
+    pub title: String,
+    pub author: String,
+    pub subject: String,
+    pub keywords: String,
+    pub creator: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfInfo {
+    pub page_count: u32,
+    pub file_size: usize,
+    pub version: String,
+    pub pages: Vec<PageInfo>,
+    pub metadata: PdfMetadata,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Overlay / editing item authored on the PDF canvas.
+/// Coordinates use normalized top-left page coordinates (0.0..=1.0) so rendering
+/// stays resolution-independent across zoom levels and page orientations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasAnnotation {
+    pub id: String,
+    /// 1-indexed page number
+    pub page: u32,
+    /// "text" | "whiteout" | "redact" | "highlight" | "rect" | "line" | "freehand" | "note" | "image"
+    pub kind: String,
+    /// Normalized 0..1 from left
+    pub x: f32,
+    /// Normalized 0..1 from top
+    pub y: f32,
+    /// Normalized width 0..1
+    #[serde(default)]
+    pub width: f32,
+    /// Normalized height 0..1
+    #[serde(default)]
+    pub height: f32,
+    #[serde(default)]
+    pub text: String,
+    /// "Helvetica" | "Times-Roman" | "Courier"
+    #[serde(default = "default_font")]
+    pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: f32,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    /// Hex color e.g. "#111827"
+    #[serde(default = "default_color")]
+    pub color: String,
+    /// Optional fill hex color e.g. "#ffffff" or "" for transparent
+    #[serde(default)]
+    pub fill_color: String,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_stroke_width")]
+    pub stroke_width: f32,
+    /// Freehand points (normalized 0..1 from top-left)
+    #[serde(default)]
+    pub points: Vec<Point>,
+    /// Optional raw JPEG bytes (for image / signature stamps)
+    #[serde(default)]
+    pub image_jpeg_bytes: Vec<u8>,
+    #[serde(default)]
+    pub image_width_px: u32,
+    #[serde(default)]
+    pub image_height_px: u32,
+}
+
+fn default_font() -> String {
+    "Helvetica".to_string()
+}
+
+fn default_font_size() -> f32 {
+    14.0
+}
+
+fn default_color() -> String {
+    "#0f172a".to_string()
+}
+
+fn default_opacity() -> f32 {
+    1.0
+}
+
+fn default_stroke_width() -> f32 {
+    2.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RichBlock {
+    /// "heading1" | "heading2" | "heading3" | "paragraph" | "bullet" | "numbered" | "quote" | "divider"
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    /// "left" | "center" | "right"
+    #[serde(default = "default_align")]
+    pub align: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+}
+
+fn default_align() -> String {
+    "left".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RichDocumentSpec {
+    #[serde(default = "default_doc_title")]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    /// Page width in PDF points (A4 = 595.28, Letter = 612.0)
+    #[serde(default = "default_page_width")]
+    pub page_width: f32,
+    /// Page height in PDF points (A4 = 841.89, Letter = 792.0)
+    #[serde(default = "default_page_height")]
+    pub page_height: f32,
+    #[serde(default = "default_margin")]
+    pub margin: f32,
+    /// "Helvetica" | "Times-Roman" | "Courier"
+    #[serde(default = "default_font")]
+    pub font_family: String,
+    #[serde(default = "default_body_size")]
+    pub body_font_size: f32,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
+    #[serde(default = "default_true")]
+    pub show_page_numbers: bool,
+    #[serde(default)]
+    pub header_text: String,
+    #[serde(default)]
+    pub footer_text: String,
+    pub blocks: Vec<RichBlock>,
+}
+
+fn default_doc_title() -> String {
+    "Untitled Document".to_string()
+}
+
+fn default_page_width() -> f32 {
+    595.28
+}
+
+fn default_page_height() -> f32 {
+    841.89
+}
+
+fn default_margin() -> f32 {
+    56.0
+}
+
+fn default_body_size() -> f32 {
+    11.5
+}
+
+fn default_line_height() -> f32 {
+    1.5
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedPageText {
+    pub page: u32,
+    pub text: String,
+}

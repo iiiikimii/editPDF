@@ -1,0 +1,22 @@
+[package]
+name = "pdf-core"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly PDF manipulation and document generation engine for EditPDF"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
+flate2 = "1.0"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]

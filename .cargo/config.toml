@@ -16,7 +16,7 @@ opt-level = 1
 
 [profile.release]
 # Compact WASM output for fast browser loading on Vercel
+# (Keep target_features section intact so wasm-bindgen / wasm-opt detect bulk-memory)
 opt-level = "s"
 lto = true
 codegen-units = 1
-strip = true
