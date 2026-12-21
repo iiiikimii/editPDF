@@ -1,0 +1,37 @@
+name: CI — Rust PDF Engine & Next.js Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-pdf-core:
+    name: Rust pdf-core tests & wasm32 check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/pdf-core
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust/pdf-core/Cargo.toml
+      - name: Verify wasm32 target compilation
+        run: cargo check --manifest-path rust/pdf-core/Cargo.toml --target wasm32-unknown-unknown
+
+  web-build:
+    name: Next.js TypeScript & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
