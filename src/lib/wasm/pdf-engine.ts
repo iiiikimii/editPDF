@@ -137,6 +137,8 @@ export async function applyAnnotations(
     fontSize: a.fontSize,
     bold: a.bold,
     italic: a.italic,
+    underline: Boolean(a.underline),
+    align: a.align ?? "left",
     color: a.color,
     fillColor: a.fillColor,
     opacity: a.opacity,

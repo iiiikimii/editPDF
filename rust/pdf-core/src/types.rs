@@ -68,6 +68,11 @@ pub struct CanvasAnnotation {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    /// "left" | "center" | "right"
+    #[serde(default = "default_align")]
+    pub align: String,
     /// Hex color e.g. "#111827"
     #[serde(default = "default_color")]
     pub color: String,

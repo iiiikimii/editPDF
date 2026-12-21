@@ -393,34 +393,54 @@ pub fn apply_annotations_bytes(
 
                     if !ann.fill_color.is_empty() && ann.fill_color != "transparent" {
                         let (fr, fg, fb) = parse_hex_color(&ann.fill_color);
+                        // Slight 1.5pt padding cleanly covers underlying original PDF glyph edges
+                        let pad = 1.5_f32;
+                        let bx = (x_pt - pad).max(0.0);
+                        let by = (y_bottom_pt - pad).max(0.0);
+                        let bw = w_pt + pad * 2.0;
+                        let bh = h_pt + pad * 2.0;
                         ops.push_str(&format!(
-                            "q /{gs_key} gs {fr:.3} {fg:.3} {fb:.3} rg {x_pt:.2} {y_bottom_pt:.2} {w_pt:.2} {h_pt:.2} re f Q\n"
+                            "q /{gs_key} gs {fr:.3} {fg:.3} {fb:.3} rg {bx:.2} {by:.2} {bw:.2} {bh:.2} re f Q\n"
                         ));
                     }
 
-                    let (tr, tg, tb) = parse_hex_color(&ann.color);
-                    let font_size = ann.font_size.clamp(6.0, 96.0);
-                    let leading = font_size * 1.32;
-                    let wrap_w = if ann.width > 0.04 {
-                        w_pt - 4.0
-                    } else {
-                        (page_w - x_pt - 24.0).max(120.0)
-                    };
-                    let lines = wrap_text(&ann.text, wrap_w, &ann.font_family, font_size, ann.bold);
-
-                    let start_y = (page_h - y_top_pt - font_size).max(8.0);
-                    ops.push_str(&format!(
-                        "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {tr:.3} {tg:.3} {tb:.3} rg {leading:.2} TL {x_pt:.2} {start_y:.2} Td "
-                    ));
-                    for (i, line) in lines.iter().enumerate() {
-                        let escaped = pdf_escape_text(line);
-                        if i == 0 {
-                            ops.push_str(&format!("({escaped}) Tj "));
+                    if !ann.text.is_empty() {
+                        let (tr, tg, tb) = parse_hex_color(&ann.color);
+                        let font_size = ann.font_size.clamp(6.0, 96.0);
+                        let leading = font_size * 1.28;
+                        let wrap_w = if ann.width > 0.04 {
+                            (w_pt - 2.0).max(40.0)
                         } else {
-                            ops.push_str(&format!("T* ({escaped}) Tj "));
+                            (page_w - x_pt - 24.0).max(120.0)
+                        };
+                        let lines =
+                            wrap_text(&ann.text, wrap_w, &ann.font_family, font_size, ann.bold);
+
+                        let first_baseline_y = (page_h - y_top_pt - font_size * 0.88).max(8.0);
+                        for (i, line) in lines.iter().enumerate() {
+                            let line_y = (first_baseline_y - (i as f32) * leading).max(4.0);
+                            let approx_w = line.chars().count() as f32
+                                * approx_char_width(&ann.font_family, font_size, ann.bold);
+                            let line_x = match ann.align.as_str() {
+                                "center" => x_pt + ((w_pt - approx_w).max(0.0) * 0.5),
+                                "right" => x_pt + (w_pt - approx_w).max(0.0),
+                                _ => x_pt,
+                            };
+                            let escaped = pdf_escape_text(line);
+                            ops.push_str(&format!(
+                                "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {tr:.3} {tg:.3} {tb:.3} rg {line_x:.2} {line_y:.2} Td ({escaped}) Tj ET Q\n"
+                            ));
+                            if ann.underline && !line.trim().is_empty() {
+                                let ul_y = (line_y - font_size * 0.14).max(1.0);
+                                let ul_w = approx_w.min(w_pt.max(approx_w));
+                                let ul_thick = (font_size * 0.065).max(0.6);
+                                ops.push_str(&format!(
+                                    "q /{gs_key} gs {tr:.3} {tg:.3} {tb:.3} RG {ul_thick:.2} w {line_x:.2} {ul_y:.2} m {:.2} {ul_y:.2} l S Q\n",
+                                    line_x + ul_w
+                                ));
+                            }
                         }
                     }
-                    ops.push_str("ET Q\n");
                 }
                 "note" => {
                     // Add an Acrobat-compatible sticky note annotation + visual indicator
