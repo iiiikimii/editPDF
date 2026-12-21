@@ -1,0 +1,628 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  Eraser,
+  FilePlus2,
+  Layers,
+  PenTool,
+  Scissors,
+  Stamp,
+  Type,
+  Upload,
+  X,
+} from "lucide-react";
+
+import type { DocumentRecord } from "@/types/editor";
+import { imageToJpegPayload } from "@/lib/converters/office";
+
+/* -------------------------------------------------------------------------- */
+/* Signature Studio Modal                                                     */
+/* -------------------------------------------------------------------------- */
+
+interface SignatureModalProps {
+  open: boolean;
+  onClose: () => void;
+  onInsertSignature: (payload: {
+    dataUrl: string;
+    jpegBytes: number[];
+    widthPx: number;
+    heightPx: number;
+  }) => void;
+}
+
+export function SignatureModal({ open, onClose, onInsertSignature }: SignatureModalProps) {
+  const [tab, setTab] = useState<"draw" | "type" | "upload">("draw");
+  const [inkColor, setInkColor] = useState("#0f172a");
+  const [typedName, setTypedName] = useState("Your Signature");
+  const [hasDrawn, setHasDrawn] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef(false);
+
+  useEffect(() => {
+    if (!open || tab !== "draw") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    setHasDrawn(false);
+  }, [open, tab]);
+
+  if (!open) return null;
+
+  const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleX = e.currentTarget.width / rect.width;
+    const scaleY = e.currentTarget.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    canvas.setPointerCapture(e.pointerId);
+    drawingRef.current = true;
+    const { x, y } = getCoords(e);
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    setHasDrawn(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current) return;
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!ctx) return;
+    const { x, y } = getCoords(e);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+
+  const handlePointerUp = () => {
+    drawingRef.current = false;
+  };
+
+  const clearCanvas = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    setHasDrawn(false);
+  };
+
+  const commitDrawOrType = async () => {
+    let dataUrl = "";
+    if (tab === "draw" && canvasRef.current) {
+      dataUrl = canvasRef.current.toDataURL("image/png");
+    } else if (tab === "type") {
+      const c = document.createElement("canvas");
+      c.width = 640;
+      c.height = 200;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = inkColor;
+      ctx.font = 'italic 58px "Georgia", "Brush Script MT", serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(typedName || "Signature", c.width / 2, c.height / 2);
+      dataUrl = c.toDataURL("image/png");
+    }
+    if (!dataUrl) return;
+    const payload = await imageToJpegPayload(dataUrl, "#ffffff");
+    onInsertSignature(payload);
+    onClose();
+  };
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const payload = await imageToJpegPayload(file, "#ffffff");
+    onInsertSignature(payload);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+              <PenTool className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold">Signature Studio</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Draw, type, or upload a signature to place on your PDF
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="flex gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+            {(
+              [
+                { id: "draw", label: "Draw", icon: PenTool },
+                { id: "type", label: "Type", icon: Type },
+                { id: "upload", label: "Upload", icon: Upload },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+                    tab === item.id
+                      ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
+                      : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {tab !== "upload" && (
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">Ink:</span>
+                {["#0f172a", "#1d4ed8", "#991b1b"].map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setInkColor(c)}
+                    className={`h-6 w-6 rounded-full border-2 transition ${
+                      inkColor === c
+                        ? "scale-110 border-indigo-500"
+                        : "border-slate-300 dark:border-slate-600"
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+              {tab === "draw" && (
+                <button
+                  onClick={clearCanvas}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <Eraser className="h-3.5 w-3.5" /> Clear
+                </button>
+              )}
+            </div>
+          )}
+
+          {tab === "draw" && (
+            <div className="overflow-hidden rounded-xl border border-dashed border-slate-300 bg-white dark:border-slate-700">
+              <canvas
+                ref={canvasRef}
+                width={640}
+                height={210}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerLeave={handlePointerUp}
+                className="h-44 w-full cursor-crosshair touch-none"
+              />
+            </div>
+          )}
+
+          {tab === "type" && (
+            <div className="space-y-3">
+              <input
+                type="text"
+                value={typedName}
+                onChange={(e) => setTypedName(e.target.value)}
+                placeholder="Type your full name"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+              />
+              <div
+                className="flex h-32 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-4xl italic"
+                style={{ fontFamily: '"Georgia", serif', color: inkColor }}
+              >
+                {typedName || "Your Signature"}
+              </div>
+            </div>
+          )}
+
+          {tab === "upload" && (
+            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-800/50">
+              <Upload className="h-6 w-6 text-indigo-500" />
+              <span className="text-sm font-medium">Upload signature image (PNG / JPEG)</span>
+              <span className="text-xs text-slate-500">Processed locally in your browser</span>
+              <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+            </label>
+          )}
+        </div>
+
+        {tab !== "upload" && (
+          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+            <button
+              onClick={onClose}
+              className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              disabled={tab === "draw" && !hasDrawn}
+              onClick={commitDrawOrType}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+            >
+              <Check className="h-3.5 w-3.5" /> Place on Page
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Watermark Modal                                                            */
+/* -------------------------------------------------------------------------- */
+
+interface WatermarkModalProps {
+  open: boolean;
+  onClose: () => void;
+  onApply: (opts: {
+    text: string;
+    fontSize: number;
+    opacity: number;
+    angle: number;
+    color: string;
+  }) => void;
+}
+
+export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) {
+  const [text, setText] = useState("CONFIDENTIAL");
+  const [fontSize, setFontSize] = useState(52);
+  const [opacity, setOpacity] = useState(0.22);
+  const [angle, setAngle] = useState(38);
+  const [color, setColor] = useState("#64748b");
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Stamp className="h-4 w-4 text-indigo-600" />
+            <h3 className="text-sm font-semibold">Add Watermark (All Pages)</h3>
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-5">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              Watermark Text
+            </label>
+            <input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Font Size ({fontSize}pt)
+              </label>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                value={fontSize}
+                onChange={(e) => setFontSize(Number(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Opacity ({Math.round(opacity * 100)}%)
+              </label>
+              <input
+                type="range"
+                min={0.08}
+                max={0.75}
+                step={0.02}
+                value={opacity}
+                onChange={(e) => setOpacity(Number(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Angle ({angle}°)
+              </label>
+              <input
+                type="range"
+                min={-60}
+                max={60}
+                value={angle}
+                onChange={(e) => setAngle(Number(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Color
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value)}
+                  className="h-8 w-10 cursor-pointer rounded border border-slate-200 bg-transparent"
+                />
+                <span className="text-xs text-slate-500">{color}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={!text.trim()}
+            onClick={() => {
+              onApply({ text, fontSize, opacity, angle, color });
+              onClose();
+            }}
+            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+          >
+            Apply in Rust/WASM
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Merge PDFs Modal                                                           */
+/* -------------------------------------------------------------------------- */
+
+interface MergeModalProps {
+  open: boolean;
+  documents: DocumentRecord[];
+  onClose: () => void;
+  onMerge: (docIds: string[], outputName: string) => void;
+}
+
+export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProps) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [outputName, setOutputName] = useState("Merged Document.pdf");
+
+  useEffect(() => {
+    if (open) {
+      setSelected(documents.slice(0, 2).map((d) => d.id));
+    }
+  }, [open, documents]);
+
+  if (!open) return null;
+
+  const toggle = (id: string) => {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-indigo-600" />
+            <h3 className="text-sm font-semibold">Merge PDFs (Rust Engine)</h3>
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-3 p-5">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              Output File Name
+            </label>
+            <input
+              value={outputName}
+              onChange={(e) => setOutputName(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
+          <p className="text-xs text-slate-500">
+            Select 2 or more PDFs in the order you want them combined:
+          </p>
+          <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+            {documents.map((doc) => {
+              const orderIdx = selected.indexOf(doc.id);
+              const isSelected = orderIdx !== -1;
+              return (
+                <button
+                  key={doc.id}
+                  onClick={() => toggle(doc.id)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    isSelected
+                      ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15"
+                      : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <span className="truncate font-medium">{doc.name}</span>
+                  <span className="ml-2 flex items-center gap-2 shrink-0 text-slate-500">
+                    {doc.pageCount}p
+                    {isSelected && (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+                        {orderIdx + 1}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={selected.length < 2}
+            onClick={() => {
+              onMerge(selected, outputName || "Merged Document.pdf");
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" /> Merge ({selected.length})
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Split / Extract Pages Modal                                                */
+/* -------------------------------------------------------------------------- */
+
+interface SplitModalProps {
+  open: boolean;
+  pageCount: number;
+  docName: string;
+  onClose: () => void;
+  onExtract: (pages: number[], outputName: string) => void;
+}
+
+export function SplitModal({ open, pageCount, docName, onClose, onExtract }: SplitModalProps) {
+  const [rangeText, setRangeText] = useState("1");
+  const [outputName, setOutputName] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setRangeText(pageCount > 1 ? `1-${Math.min(2, pageCount)}` : "1");
+      setOutputName(`${docName.replace(/\.pdf$/i, "")} (Extracted).pdf`);
+    }
+  }, [open, pageCount, docName]);
+
+  if (!open) return null;
+
+  const parsePages = (): number[] => {
+    const result: number[] = [];
+    for (const part of rangeText.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if (trimmed.includes("-")) {
+        const [a, b] = trimmed.split("-").map((n) => parseInt(n.trim(), 10));
+        if (!Number.isNaN(a) && !Number.isNaN(b)) {
+          const start = Math.max(1, Math.min(a, b));
+          const end = Math.min(pageCount, Math.max(a, b));
+          for (let p = start; p <= end; p++) result.push(p);
+        }
+      } else {
+        const p = parseInt(trimmed, 10);
+        if (!Number.isNaN(p) && p >= 1 && p <= pageCount) result.push(p);
+      }
+    }
+    return result;
+  };
+
+  const parsedPages = parsePages();
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Scissors className="h-4 w-4 text-indigo-600" />
+            <h3 className="text-sm font-semibold">Split / Extract Pages</h3>
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-5">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              Pages to Extract (1 to {pageCount}, e.g. <code>1-3, 5</code>)
+            </label>
+            <input
+              value={rangeText}
+              onChange={(e) => setRangeText(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+            />
+            <p className="mt-1 text-xs text-slate-500">
+              Matched {parsedPages.length} page{parsedPages.length === 1 ? "" : "s"}
+            </p>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              New Document Name
+            </label>
+            <input
+              value={outputName}
+              onChange={(e) => setOutputName(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={parsedPages.length === 0}
+            onClick={() => {
+              onExtract(parsedPages, outputName || "Extracted.pdf");
+              onClose();
+            }}
+            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+          >
+            Extract into Workspace
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
