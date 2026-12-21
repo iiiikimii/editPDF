@@ -2,9 +2,12 @@
 
 import React, { useRef } from "react";
 import {
-  ArrowDownToLine,
-  ArrowUp,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
+  ArrowUp,
+  Bold,
   CopyPlus,
   Download,
   Eraser,
@@ -13,16 +16,17 @@ import {
   FileDown,
   FileImage,
   FilePlus,
-  FileSpreadsheet,
   FileText,
   FileUp,
   Highlighter,
   ImagePlus,
+  Italic,
   Layers,
   Minimize2,
   Minus,
   Moon,
-  MousePointer2,
+  MousePointerClick,
+  PanelLeft,
   PenTool,
   Pencil,
   Redo2,
@@ -36,25 +40,23 @@ import {
   Sun,
   Trash2,
   Type,
+  Underline,
   Undo2,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 
-import type { EditorMode, EditorTool, RibbonTab } from "@/types/editor";
+import type { CanvasAnnotation, EditorMode, EditorTool, RibbonTab } from "@/types/editor";
 
 interface TopRibbonProps {
   docName: string;
   onRenameDoc: (name: string) => void;
-  engineLabel: string;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   mode: EditorMode;
   onModeChange: (mode: EditorMode) => void;
   activeTab: RibbonTab;
   onTabChange: (tab: RibbonTab) => void;
   activeTool: EditorTool;
   onToolChange: (tool: EditorTool) => void;
-  zoom: number;
-  onZoomChange: (zoom: number) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -63,11 +65,26 @@ interface TopRibbonProps {
   busyLabel: string | null;
   darkMode: boolean;
   onToggleDark: () => void;
+  // Word-style active text formatting (reflects selected annotation OR active tool defaults)
+  selectedAnnotation: CanvasAnnotation | null;
+  formatState: {
+    fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+    fontSize: number;
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
+    align: "left" | "center" | "right";
+    color: string;
+    fillColor: string;
+  };
+  onFormatChange: (patch: Partial<TopRibbonProps["formatState"]>) => void;
+  onDeleteSelected: () => void;
+  // Document actions
   onNewBlankPdf: () => void;
   onNewWordDoc: () => void;
   onUploadFiles: (files: FileList | null) => void;
   onInsertImageFile: (file: File) => void;
-  onBurnAnnotations: () => void;
+  onCommitEdits: () => void;
   onDownloadPdf: () => void;
   onExportDocx: () => void;
   onExportMarkdown: () => void;
@@ -85,29 +102,39 @@ interface TopRibbonProps {
   onStampApproved: () => void;
 }
 
+const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48];
 const TABS: Array<{ id: RibbonTab; label: string }> = [
-  { id: "home", label: "Home" },
-  { id: "edit", label: "Edit PDF" },
-  { id: "annotate", label: "Annotate" },
-  { id: "pages", label: "Pages" },
-  { id: "convert", label: "Import / Export" },
-  { id: "sign", label: "Sign & Protect" },
+  { id: "home", label: "Beranda" },
+  { id: "insert", label: "Sisipkan" },
+  { id: "pages", label: "Halaman" },
+  { id: "convert", label: "Konversi" },
 ];
 
-function RibbonButton({
+function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-between border-r border-slate-200 px-3 last:border-r-0 dark:border-slate-700/80">
+      <div className="flex items-center gap-1.5">{children}</div>
+      <span className="mt-1 text-[10px] font-medium tracking-wide text-slate-400 select-none">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+function BigRibbonBtn({
   icon: Icon,
   label,
   active,
+  primary,
   disabled,
-  accent,
   onClick,
   title,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   active?: boolean;
+  primary?: boolean;
   disabled?: boolean;
-  accent?: boolean;
   onClick: () => void;
   title?: string;
 }) {
@@ -117,16 +144,46 @@ function RibbonButton({
       disabled={disabled}
       title={title ?? label}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition select-none whitespace-nowrap disabled:opacity-40 ${
-        accent
-          ? "bg-indigo-600 text-white shadow-xs hover:bg-indigo-700"
+      className={`flex min-w-[60px] flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition select-none disabled:opacity-35 ${
+        primary
+          ? "bg-[#2b579a] text-white shadow-xs hover:bg-[#1e437a]"
           : active
-            ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/40"
+            ? "bg-blue-50 text-[#1b5ebe] ring-1 ring-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:ring-blue-500/40"
             : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
       }`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" />
-      <span>{label}</span>
+      <Icon className="h-4 w-4 shrink-0" />
+      <span className="leading-none whitespace-nowrap">{label}</span>
+    </button>
+  );
+}
+
+function SmallIconBtn({
+  icon: Icon,
+  active,
+  disabled,
+  onClick,
+  title,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  title: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className={`flex h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-35 ${
+        active
+          ? "bg-blue-100 text-[#1b5ebe] ring-1 ring-blue-300 dark:bg-blue-500/25 dark:text-blue-300"
+          : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+      }`}
+    >
+      <Icon className="h-3.5 w-3.5" />
     </button>
   );
 }
@@ -135,82 +192,41 @@ export function TopRibbon(props: TopRibbonProps) {
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
-  const selectPdfTool = (tool: EditorTool) => {
+  const pickPdfTool = (tool: EditorTool) => {
     if (props.mode !== "pdf") props.onModeChange("pdf");
     props.onToolChange(tool);
   };
 
   return (
-    <header className="z-30 flex flex-col border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
-      {/* Row 1: Brand + Document Title + Mode Switcher + Global Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-3.5 py-2 dark:border-slate-800/80">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-teal-500 text-white shadow-sm">
-              <FileText className="h-4 w-4" />
+    <header className="z-30 flex flex-col shadow-xs">
+      {/* Row 1: Classic Microsoft Word Blue Title Bar */}
+      <div className="flex h-11 items-center justify-between gap-3 bg-[#2b579a] px-3 text-white dark:bg-[#1a365d]">
+        {/* Left Quick Access Toolbar */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={props.onToggleSidebar}
+            title={props.sidebarOpen ? "Sembunyikan panel file" : "Tampilkan panel file"}
+            className="rounded-md p-1.5 text-white/90 hover:bg-white/15"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+
+          <div className="mx-1 flex items-center gap-1.5 select-none">
+            <div className="flex h-6 w-6 items-center justify-center rounded bg-white text-xs font-extrabold text-[#2b579a]">
+              W
             </div>
-            <div className="leading-tight">
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold tracking-tight">EditPDF</span>
-                <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 ring-1 ring-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:ring-teal-500/30">
-                  {props.engineLabel}
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-400">Free Rust/WASM PDF Studio</p>
-            </div>
+            <span className="hidden text-sm font-semibold tracking-tight sm:inline">EditPDF</span>
           </div>
 
-          <div className="hidden h-5 w-px bg-slate-200 sm:block dark:bg-slate-700" />
-
-          <input
-            value={props.docName}
-            onChange={(e) => props.onRenameDoc(e.target.value)}
-            aria-label="Document name"
-            className="min-w-[140px] max-w-[260px] truncate rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-800 hover:border-slate-200 focus:border-indigo-400 focus:bg-slate-50 focus:outline-none dark:text-slate-100 dark:hover:border-slate-700 dark:focus:bg-slate-800"
-          />
-        </div>
-
-        {/* Mode Switcher: Acrobat PDF Canvas vs Word-Like Document Studio */}
-        <div className="flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800">
-          <button
-            type="button"
-            onClick={() => props.onModeChange("pdf")}
-            className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
-              props.mode === "pdf"
-                ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
-            }`}
-          >
-            PDF Canvas
-          </button>
-          <button
-            type="button"
-            onClick={() => props.onModeChange("document")}
-            className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
-              props.mode === "document"
-                ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
-            }`}
-          >
-            Word Studio
-          </button>
-        </div>
-
-        {/* Quick Global Actions */}
-        <div className="flex items-center gap-1.5">
-          {props.busyLabel && (
-            <span className="mr-1 inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-              <span className="h-2 w-2 animate-ping rounded-full bg-indigo-500" />
-              {props.busyLabel}
-            </span>
-          )}
+          <div className="mx-1 h-4 w-px bg-white/25" />
 
           <button
             type="button"
             disabled={!props.canUndo}
             onClick={props.onUndo}
-            title="Undo (Ctrl+Z)"
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+            title="Urungkan / Undo (Ctrl+Z)"
+            className="rounded-md p-1.5 text-white/90 hover:bg-white/15 disabled:opacity-35"
           >
             <Undo2 className="h-4 w-4" />
           </button>
@@ -218,8 +234,8 @@ export function TopRibbon(props: TopRibbonProps) {
             type="button"
             disabled={!props.canRedo}
             onClick={props.onRedo}
-            title="Redo (Ctrl+Y)"
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+            title="Ulangi / Redo (Ctrl+Y)"
+            className="rounded-md p-1.5 text-white/90 hover:bg-white/15 disabled:opacity-35"
           >
             <Redo2 className="h-4 w-4" />
           </button>
@@ -227,233 +243,463 @@ export function TopRibbon(props: TopRibbonProps) {
           {props.pendingCount > 0 && props.mode === "pdf" && (
             <button
               type="button"
-              onClick={props.onBurnAnnotations}
-              title="Commit all canvas edits into the PDF stream via Rust/WASM"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-teal-700"
+              onClick={props.onCommitEdits}
+              title="Simpan permanen perubahan ke dalam PDF"
+              className="ml-1 inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/25"
             >
               <Save className="h-3.5 w-3.5" />
-              Apply Edits ({props.pendingCount})
+              <span className="hidden md:inline">Simpan ({props.pendingCount})</span>
             </button>
           )}
+        </div>
 
+        {/* Center Editable Document Title (just like Word) */}
+        <div className="flex min-w-0 flex-1 items-center justify-center">
+          <input
+            value={props.docName}
+            onChange={(e) => props.onRenameDoc(e.target.value)}
+            aria-label="Nama dokumen"
+            className="w-full max-w-[300px] truncate rounded-md border border-transparent bg-white/10 px-3 py-1 text-center text-xs font-medium text-white placeholder-white/60 hover:bg-white/15 focus:border-white/50 focus:bg-white/20 focus:outline-none sm:text-sm"
+          />
+          {props.busyLabel && (
+            <span className="ml-2 hidden items-center gap-1.5 rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-medium lg:inline-flex">
+              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-white" />
+              {props.busyLabel}
+            </span>
+          )}
+        </div>
+
+        {/* Right Primary Export & Theme Actions */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={props.onExportDocx}
+            title="Export ke file Microsoft Word (.docx)"
+            className="hidden items-center gap-1 rounded-md bg-white/15 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/25 md:inline-flex"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Word
+          </button>
           <button
             type="button"
             onClick={props.onDownloadPdf}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+            title="Download file PDF hasil editan"
+            className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-[#2b579a] shadow-xs hover:bg-blue-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Export PDF
+            Download PDF
           </button>
-
           <button
             type="button"
             onClick={props.onToggleDark}
-            title={props.darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            title={props.darkMode ? "Mode Terang" : "Mode Gelap"}
+            className="rounded-md p-1.5 text-white/90 hover:bg-white/15"
           >
             {props.darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
       </div>
 
-      {/* Row 2: Ribbon Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-100 px-3 pt-1 dark:border-slate-800/80">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => props.onTabChange(tab.id)}
-            className={`relative px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
-              props.activeTab === tab.id
-                ? "text-indigo-600 dark:text-indigo-400"
-                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-            }`}
-          >
-            {tab.label}
-            {props.activeTab === tab.id && (
-              <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
-            )}
-          </button>
-        ))}
+      {/* Row 2: Clean 4-Tab Word Menu Strip */}
+      <div className="flex items-center justify-between border-b border-slate-200 bg-[#f8fafc] px-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-1">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => props.onTabChange(tab.id)}
+              className={`relative px-3.5 py-1.5 text-xs font-semibold transition ${
+                props.activeTab === tab.id
+                  ? "bg-white text-[#2b579a] dark:bg-slate-950 dark:text-blue-400"
+                  : "text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800"
+              }`}
+            >
+              {tab.label}
+              {props.activeTab === tab.id && (
+                <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#2b579a] dark:bg-blue-400" />
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* Helpful, unambiguous mode indicator */}
+        <div className="hidden items-center gap-2 text-[11px] text-slate-500 md:flex dark:text-slate-400">
+          {props.mode === "pdf" ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-0.5 font-medium text-[#2b579a] dark:bg-blue-500/15 dark:text-blue-300">
+              <MousePointerClick className="h-3 w-3" />
+              Mode Edit PDF: Klik teks mana saja pada PDF untuk mengubahnya
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-2.5 py-0.5 font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+              <FileText className="h-3 w-3" />
+              Mode Dokumen Word (Ketik Bebas)
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Row 3: Contextual Ribbon Controls */}
-      <div className="flex items-center gap-1.5 overflow-x-auto bg-slate-50/70 px-3 py-1.5 dark:bg-slate-900/60">
+      {/* Row 3: Familiar Microsoft Word Ribbon */}
+      <div className="flex items-stretch overflow-x-auto border-b border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-slate-950">
         {props.activeTab === "home" && (
           <>
-            <RibbonButton icon={FilePlus} label="New Blank PDF" onClick={props.onNewBlankPdf} />
-            <RibbonButton icon={FileSpreadsheet} label="New Word Doc" onClick={props.onNewWordDoc} />
-            <RibbonButton
-              icon={FileUp}
-              label="Upload File"
-              accent
-              onClick={() => uploadInputRef.current?.click()}
-              title="Upload PDF, Word (.docx), Image, or Markdown"
-            />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton icon={Layers} label="Merge PDFs" onClick={props.onOpenMerge} />
-            <RibbonButton icon={Scissors} label="Split / Extract" onClick={props.onOpenSplit} />
-            <RibbonButton icon={Minimize2} label="Compress PDF" onClick={props.onCompressPdf} />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton
-              icon={ZoomOut}
-              label={`${Math.round(props.zoom * 100)}%`}
-              onClick={() => props.onZoomChange(Math.max(0.5, Number((props.zoom - 0.15).toFixed(2))))}
-              title="Zoom out"
-            />
-            <RibbonButton
-              icon={ZoomIn}
-              label="Zoom In"
-              onClick={() => props.onZoomChange(Math.min(2.5, Number((props.zoom + 0.15).toFixed(2))))}
-            />
+            <RibbonGroup label="File">
+              <BigRibbonBtn
+                icon={FileUp}
+                label="Upload PDF"
+                primary
+                onClick={() => uploadInputRef.current?.click()}
+                title="Upload file PDF, Word (.docx), atau Gambar"
+              />
+              <BigRibbonBtn
+                icon={FilePlus}
+                label="Baru"
+                onClick={props.onNewWordDoc}
+                title="Buat dokumen kosong baru seperti Microsoft Word"
+              />
+            </RibbonGroup>
+
+            <RibbonGroup label="Alat Edit">
+              <BigRibbonBtn
+                icon={MousePointerClick}
+                label="Edit Teks"
+                active={props.mode === "pdf" && props.activeTool === "edit-pdf"}
+                onClick={() => pickPdfTool("edit-pdf")}
+                title="Klik langsung teks yang sudah ada di PDF untuk mengedit atau menghapusnya"
+              />
+              <BigRibbonBtn
+                icon={Type}
+                label="Tambah Teks"
+                active={props.mode === "pdf" && props.activeTool === "text"}
+                onClick={() => pickPdfTool("text")}
+                title="Klik di area kosong PDF untuk menambah teks baru"
+              />
+              <BigRibbonBtn
+                icon={Eraser}
+                label="Hapus Area"
+                active={props.mode === "pdf" && props.activeTool === "whiteout"}
+                onClick={() => pickPdfTool("whiteout")}
+                title="Tutup / hapus area PDF dengan warna putih (Tipe-X)"
+              />
+            </RibbonGroup>
+
+            {/* Classic Word Font Controls */}
+            <RibbonGroup label="Font">
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-1">
+                  <select
+                    value={props.formatState.fontFamily}
+                    onChange={(e) =>
+                      props.onFormatChange({
+                        fontFamily: e.target.value as TopRibbonProps["formatState"]["fontFamily"],
+                      })
+                    }
+                    title="Jenis Huruf (Font)"
+                    className="h-7 w-32 rounded border border-slate-200 bg-slate-50 px-2 text-xs text-slate-800 outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Helvetica">Sans-Serif (Arial)</option>
+                    <option value="Times-Roman">Times New Roman</option>
+                    <option value="Courier">Courier New</option>
+                  </select>
+
+                  <select
+                    value={props.formatState.fontSize}
+                    onChange={(e) => props.onFormatChange({ fontSize: Number(e.target.value) })}
+                    title="Ukuran Huruf"
+                    className="h-7 w-14 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs text-slate-800 outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    {FONT_SIZES.map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-0.5">
+                  <SmallIconBtn
+                    icon={Bold}
+                    active={props.formatState.bold}
+                    onClick={() => props.onFormatChange({ bold: !props.formatState.bold })}
+                    title="Tebal / Bold"
+                  />
+                  <SmallIconBtn
+                    icon={Italic}
+                    active={props.formatState.italic}
+                    onClick={() => props.onFormatChange({ italic: !props.formatState.italic })}
+                    title="Miring / Italic"
+                  />
+                  <SmallIconBtn
+                    icon={Underline}
+                    active={props.formatState.underline}
+                    onClick={() => props.onFormatChange({ underline: !props.formatState.underline })}
+                    title="Garis Bawah / Underline"
+                  />
+
+                  <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
+
+                  <label
+                    title="Warna Teks"
+                    className="flex h-7 cursor-pointer items-center gap-1 rounded-md px-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <span className="text-xs font-bold leading-none">A</span>
+                    <input
+                      type="color"
+                      value={props.formatState.color}
+                      onChange={(e) => props.onFormatChange({ color: e.target.value })}
+                      className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    title="Toggle latar putih di belakang teks (untuk menimpa teks lama PDF)"
+                    onClick={() =>
+                      props.onFormatChange({
+                        fillColor: props.formatState.fillColor === "#ffffff" ? "" : "#ffffff",
+                      })
+                    }
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                      props.formatState.fillColor === "#ffffff"
+                        ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25 dark:text-blue-300"
+                        : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    Latar Putih
+                  </button>
+                </div>
+              </div>
+            </RibbonGroup>
+
+            {/* Paragraph Alignment */}
+            <RibbonGroup label="Paragraf">
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-0.5">
+                  <SmallIconBtn
+                    icon={AlignLeft}
+                    active={props.formatState.align === "left"}
+                    onClick={() => props.onFormatChange({ align: "left" })}
+                    title="Rata Kiri"
+                  />
+                  <SmallIconBtn
+                    icon={AlignCenter}
+                    active={props.formatState.align === "center"}
+                    onClick={() => props.onFormatChange({ align: "center" })}
+                    title="Rata Tengah"
+                  />
+                  <SmallIconBtn
+                    icon={AlignRight}
+                    active={props.formatState.align === "right"}
+                    onClick={() => props.onFormatChange({ align: "right" })}
+                    title="Rata Kanan"
+                  />
+                </div>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onModeChange(props.mode === "pdf" ? "document" : "pdf")
+                    }
+                    className="rounded px-2 py-0.5 text-[10px] font-semibold text-[#2b579a] hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-500/15"
+                    title="Beralih antara Edit PDF Asli dan Mode Ketik Dokumen Word"
+                  >
+                    {props.mode === "pdf" ? "Mode Ketik Word →" : "← Kembali ke PDF"}
+                  </button>
+                </div>
+              </div>
+            </RibbonGroup>
+
+            {/* Quick Extras */}
+            <RibbonGroup label="Aksi Cepat">
+              <BigRibbonBtn
+                icon={Highlighter}
+                label="Stabilo"
+                active={props.mode === "pdf" && props.activeTool === "highlight"}
+                onClick={() => pickPdfTool("highlight")}
+              />
+              <BigRibbonBtn
+                icon={PenTool}
+                label="Tanda Tangan"
+                onClick={props.onOpenSignature}
+              />
+              {props.selectedAnnotation && (
+                <BigRibbonBtn
+                  icon={Trash2}
+                  label="Hapus Item"
+                  onClick={props.onDeleteSelected}
+                  title="Hapus kotak teks/elemen yang sedang dipilih (Delete)"
+                />
+              )}
+            </RibbonGroup>
           </>
         )}
 
-        {props.activeTab === "edit" && (
+        {props.activeTab === "insert" && (
           <>
-            <RibbonButton
-              icon={MousePointer2}
-              label="Select / Move"
-              active={props.activeTool === "select"}
-              onClick={() => selectPdfTool("select")}
-            />
-            <RibbonButton
-              icon={Type}
-              label="Add / Edit Text"
-              active={props.activeTool === "text"}
-              onClick={() => selectPdfTool("text")}
-              title="Click anywhere on the PDF to add or replace text"
-            />
-            <RibbonButton
-              icon={Eraser}
-              label="Whiteout"
-              active={props.activeTool === "whiteout"}
-              onClick={() => selectPdfTool("whiteout")}
-              title="Cover existing PDF text cleanly with white box"
-            />
-            <RibbonButton
-              icon={EyeOff}
-              label="Redact"
-              active={props.activeTool === "redact"}
-              onClick={() => selectPdfTool("redact")}
-              title="Permanently mask sensitive areas in black"
-            />
-            <RibbonButton
-              icon={ImagePlus}
-              label="Insert Image"
-              onClick={() => imageInputRef.current?.click()}
-            />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton
-              icon={FileText}
-              label="Open Word Studio"
-              active={props.mode === "document"}
-              onClick={() => props.onModeChange("document")}
-              title="Write and reflow like Microsoft Word, then render crisp PDF"
-            />
-          </>
-        )}
+            <RibbonGroup label="Teks & Media">
+              <BigRibbonBtn
+                icon={Type}
+                label="Kotak Teks"
+                active={props.activeTool === "text"}
+                onClick={() => pickPdfTool("text")}
+              />
+              <BigRibbonBtn
+                icon={ImagePlus}
+                label="Gambar"
+                onClick={() => imageInputRef.current?.click()}
+              />
+              <BigRibbonBtn
+                icon={PenTool}
+                label="Tanda Tangan"
+                onClick={props.onOpenSignature}
+              />
+            </RibbonGroup>
 
-        {props.activeTab === "annotate" && (
-          <>
-            <RibbonButton
-              icon={MousePointer2}
-              label="Select"
-              active={props.activeTool === "select"}
-              onClick={() => selectPdfTool("select")}
-            />
-            <RibbonButton
-              icon={Highlighter}
-              label="Highlight"
-              active={props.activeTool === "highlight"}
-              onClick={() => selectPdfTool("highlight")}
-            />
-            <RibbonButton
-              icon={Pencil}
-              label="Freehand Draw"
-              active={props.activeTool === "freehand"}
-              onClick={() => selectPdfTool("freehand")}
-            />
-            <RibbonButton
-              icon={Square}
-              label="Rectangle"
-              active={props.activeTool === "rect"}
-              onClick={() => selectPdfTool("rect")}
-            />
-            <RibbonButton
-              icon={Minus}
-              label="Line"
-              active={props.activeTool === "line"}
-              onClick={() => selectPdfTool("line")}
-            />
-            <RibbonButton
-              icon={StickyNote}
-              label="Sticky Note"
-              active={props.activeTool === "note"}
-              onClick={() => selectPdfTool("note")}
-            />
+            <RibbonGroup label="Anotasi & Bentuk">
+              <BigRibbonBtn
+                icon={Highlighter}
+                label="Stabilo"
+                active={props.activeTool === "highlight"}
+                onClick={() => pickPdfTool("highlight")}
+              />
+              <BigRibbonBtn
+                icon={Pencil}
+                label="Coret Bebas"
+                active={props.activeTool === "freehand"}
+                onClick={() => pickPdfTool("freehand")}
+              />
+              <BigRibbonBtn
+                icon={Square}
+                label="Kotak"
+                active={props.activeTool === "rect"}
+                onClick={() => pickPdfTool("rect")}
+              />
+              <BigRibbonBtn
+                icon={Minus}
+                label="Garis"
+                active={props.activeTool === "line"}
+                onClick={() => pickPdfTool("line")}
+              />
+              <BigRibbonBtn
+                icon={StickyNote}
+                label="Catatan"
+                active={props.activeTool === "note"}
+                onClick={() => pickPdfTool("note")}
+              />
+            </RibbonGroup>
+
+            <RibbonGroup label="Sensor & Cap">
+              <BigRibbonBtn
+                icon={Eraser}
+                label="Tipe-X Putih"
+                active={props.activeTool === "whiteout"}
+                onClick={() => pickPdfTool("whiteout")}
+              />
+              <BigRibbonBtn
+                icon={EyeOff}
+                label="Sensor Hitam"
+                active={props.activeTool === "redact"}
+                onClick={() => pickPdfTool("redact")}
+              />
+              <BigRibbonBtn icon={Stamp} label="Cap Approved" onClick={props.onStampApproved} />
+              <BigRibbonBtn icon={Stamp} label="Watermark" onClick={props.onOpenWatermark} />
+            </RibbonGroup>
           </>
         )}
 
         {props.activeTab === "pages" && (
           <>
-            <RibbonButton icon={RotateCcw} label="Rotate Left" onClick={() => props.onRotatePage(-90)} />
-            <RibbonButton icon={RotateCw} label="Rotate Right" onClick={() => props.onRotatePage(90)} />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton icon={FilePlus} label="Insert Blank Page" onClick={props.onInsertBlankPage} />
-            <RibbonButton icon={CopyPlus} label="Duplicate Page" onClick={props.onDuplicatePage} />
-            <RibbonButton icon={ArrowUp} label="Move Up" onClick={() => props.onMovePage(-1)} />
-            <RibbonButton icon={ArrowDown} label="Move Down" onClick={() => props.onMovePage(1)} />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton icon={Scissors} label="Extract Pages" onClick={props.onOpenSplit} />
-            <RibbonButton icon={Trash2} label="Delete Page" onClick={props.onDeletePage} />
+            <RibbonGroup label="Orientasi">
+              <BigRibbonBtn
+                icon={RotateCcw}
+                label="Putar Kiri"
+                onClick={() => props.onRotatePage(-90)}
+              />
+              <BigRibbonBtn
+                icon={RotateCw}
+                label="Putar Kanan"
+                onClick={() => props.onRotatePage(90)}
+              />
+            </RibbonGroup>
+
+            <RibbonGroup label="Kelola Halaman">
+              <BigRibbonBtn
+                icon={FilePlus}
+                label="Halaman Kosong"
+                onClick={props.onInsertBlankPage}
+              />
+              <BigRibbonBtn
+                icon={CopyPlus}
+                label="Duplikasi"
+                onClick={props.onDuplicatePage}
+              />
+              <BigRibbonBtn
+                icon={ArrowUp}
+                label="Geser Naik"
+                onClick={() => props.onMovePage(-1)}
+              />
+              <BigRibbonBtn
+                icon={ArrowDown}
+                label="Geser Turun"
+                onClick={() => props.onMovePage(1)}
+              />
+              <BigRibbonBtn icon={Trash2} label="Hapus Hal." onClick={props.onDeletePage} />
+            </RibbonGroup>
+
+            <RibbonGroup label="Gabung, Pisah & Kompres">
+              <BigRibbonBtn icon={Layers} label="Gabung PDF" onClick={props.onOpenMerge} />
+              <BigRibbonBtn icon={Scissors} label="Pisah / Ekstrak" onClick={props.onOpenSplit} />
+              <BigRibbonBtn icon={Minimize2} label="Kompres PDF" onClick={props.onCompressPdf} />
+            </RibbonGroup>
           </>
         )}
 
         {props.activeTab === "convert" && (
           <>
-            <RibbonButton
-              icon={FileUp}
-              label="Word (.docx) → PDF"
-              accent
-              onClick={() => uploadInputRef.current?.click()}
-            />
-            <RibbonButton
-              icon={ImagePlus}
-              label="Image → PDF"
-              onClick={() => uploadInputRef.current?.click()}
-            />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton icon={FileDown} label="PDF → Word (.docx)" onClick={props.onExportDocx} />
-            <RibbonButton icon={FileCode2} label="PDF → Markdown (.md)" onClick={props.onExportMarkdown} />
-            <RibbonButton icon={FileImage} label="Page → PNG" onClick={props.onExportPagePng} />
-            <RibbonButton icon={ArrowDownToLine} label="Download PDF" onClick={props.onDownloadPdf} />
-          </>
-        )}
+            <RibbonGroup label="Import ke PDF">
+              <BigRibbonBtn
+                icon={FileUp}
+                label="Word → PDF"
+                primary
+                onClick={() => uploadInputRef.current?.click()}
+                title="Upload file Microsoft Word (.docx) dan ubah ke PDF"
+              />
+              <BigRibbonBtn
+                icon={ImagePlus}
+                label="Gambar → PDF"
+                onClick={() => uploadInputRef.current?.click()}
+              />
+              <BigRibbonBtn
+                icon={FilePlus}
+                label="PDF Kosong"
+                onClick={props.onNewBlankPdf}
+              />
+            </RibbonGroup>
 
-        {props.activeTab === "sign" && (
-          <>
-            <RibbonButton
-              icon={PenTool}
-              label="Add Signature"
-              accent
-              onClick={props.onOpenSignature}
-            />
-            <RibbonButton icon={Stamp} label="Approved Stamp" onClick={props.onStampApproved} />
-            <RibbonButton icon={Stamp} label="Watermark All Pages" onClick={props.onOpenWatermark} />
-            <div className="mx-1 h-5 w-px bg-slate-200 dark:bg-slate-700" />
-            <RibbonButton
-              icon={EyeOff}
-              label="Redact Area"
-              active={props.activeTool === "redact"}
-              onClick={() => selectPdfTool("redact")}
-            />
-            <RibbonButton icon={Minimize2} label="Optimize & Compress" onClick={props.onCompressPdf} />
+            <RibbonGroup label="Export dari PDF">
+              <BigRibbonBtn icon={Download} label="Simpan PDF" onClick={props.onDownloadPdf} />
+              <BigRibbonBtn icon={FileDown} label="PDF → Word" onClick={props.onExportDocx} />
+              <BigRibbonBtn
+                icon={FileCode2}
+                label="PDF → Markdown"
+                onClick={props.onExportMarkdown}
+              />
+              <BigRibbonBtn icon={FileImage} label="Hal. → PNG" onClick={props.onExportPagePng} />
+            </RibbonGroup>
+
+            <RibbonGroup label="Mode Penulisan">
+              <BigRibbonBtn
+                icon={FileText}
+                label={props.mode === "document" ? "Edit PDF Asli" : "Ketik Ala Word"}
+                active={props.mode === "document"}
+                onClick={() => props.onModeChange(props.mode === "document" ? "pdf" : "document")}
+                title="Ubah PDF menjadi dokumen Word yang bisa diketik ulang paragrafnya"
+              />
+            </RibbonGroup>
           </>
         )}
       </div>
 
-      {/* Hidden file inputs */}
+      {/* Hidden inputs */}
       <input
         ref={uploadInputRef}
         type="file"
