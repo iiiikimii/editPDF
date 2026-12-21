@@ -20,7 +20,7 @@ function classifyFont(
   let fontFamily: "Helvetica" | "Times-Roman" | "Courier" = "Helvetica";
   if (
     combined.includes("times") ||
-    combined.includes("serif") && !combined.includes("sans") ||
+    (combined.includes("serif") && !combined.includes("sans")) ||
     combined.includes("georgia") ||
     combined.includes("garamond")
   ) {
@@ -36,6 +36,96 @@ function classifyFont(
   const bold = /bold|black|heavy|demi|semibold|\b700\b|\b800\b/i.test(combined);
   const italic = /italic|oblique/i.test(combined);
   return { fontFamily, bold, italic };
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/**
+ * Samples the actual background color and text ink color of a detected PDF text block
+ * directly from the rendered canvas so editing text on colored headers, tables, or
+ * tinted cards blends seamlessly without leaving white patches.
+ */
+export function sampleBlockColorsFromCanvas(
+  canvas: HTMLCanvasElement | null,
+  block: Pick<DetectedTextBlock, "x" | "y" | "width" | "height">
+): { bgColor: string; textColor: string } {
+  const fallback = { bgColor: "#ffffff", textColor: "#0f172a" };
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return fallback;
+
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return fallback;
+
+    const px = Math.max(0, Math.floor(block.x * canvas.width) - 2);
+    const py = Math.max(0, Math.floor(block.y * canvas.height) - 2);
+    const pw = Math.max(4, Math.min(canvas.width - px, Math.ceil(block.width * canvas.width) + 4));
+    const ph = Math.max(4, Math.min(canvas.height - py, Math.ceil(block.height * canvas.height) + 4));
+
+    const { data } = ctx.getImageData(px, py, pw, ph);
+
+    const readPixel = (lx: number, ly: number): [number, number, number] => {
+      const cx = Math.max(0, Math.min(pw - 1, lx));
+      const cy = Math.max(0, Math.min(ph - 1, ly));
+      const i = (cy * pw + cx) * 4;
+      return [data[i], data[i + 1], data[i + 2]];
+    };
+
+    // Sample perimeter pixels to determine background color cleanly
+    const borderSamples: Array<[number, number, number]> = [];
+    const stepX = Math.max(1, Math.floor(pw / 8));
+    for (let lx = 0; lx < pw; lx += stepX) {
+      borderSamples.push(readPixel(lx, 0));
+      borderSamples.push(readPixel(lx, ph - 1));
+    }
+    borderSamples.push(readPixel(0, Math.floor(ph / 2)));
+    borderSamples.push(readPixel(pw - 1, Math.floor(ph / 2)));
+
+    const sortedR = borderSamples.map((p) => p[0]).sort((a, b) => a - b);
+    const sortedG = borderSamples.map((p) => p[1]).sort((a, b) => a - b);
+    const sortedB = borderSamples.map((p) => p[2]).sort((a, b) => a - b);
+    const mid = Math.floor(borderSamples.length / 2);
+    const bgR = sortedR[mid] ?? 255;
+    const bgG = sortedG[mid] ?? 255;
+    const bgB = sortedB[mid] ?? 255;
+
+    // Sample interior to find the strongest contrasting ink pixel (actual text color)
+    let bestDist = 0;
+    let fgR = bgR > 128 ? 15 : 255;
+    let fgG = bgG > 128 ? 23 : 255;
+    let fgB = bgB > 128 ? 42 : 255;
+
+    const strideX = Math.max(1, Math.floor(pw / 32));
+    const strideY = Math.max(1, Math.floor(ph / 12));
+    for (let ly = 1; ly < ph - 1; ly += strideY) {
+      for (let lx = 1; lx < pw - 1; lx += strideX) {
+        const [r, g, b] = readPixel(lx, ly);
+        const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        if (dist > bestDist) {
+          bestDist = dist;
+          fgR = r;
+          fgG = g;
+          fgB = b;
+        }
+      }
+    }
+
+    const bgLuminance = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    const textColor =
+      bestDist > 70 ? rgbToHex(fgR, fgG, fgB) : bgLuminance > 140 ? "#0f172a" : "#ffffff";
+
+    return {
+      bgColor: rgbToHex(bgR, bgG, bgB),
+      textColor,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 /**
@@ -61,9 +151,9 @@ export async function extractDetectedTextBlocks(
     const tx = pdfjs.Util.transform(viewport.transform, item.transform) as number[];
     const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
     const width = Math.max(fontHeight * 0.35, (item.width || 0) * viewport.scale);
-    const height = fontHeight * 1.2;
+    const height = fontHeight * 1.22;
     const x = tx[4];
-    const yTop = tx[5] - fontHeight * 0.92;
+    const yTop = tx[5] - fontHeight * 0.9;
 
     const { fontFamily, bold, italic } = classifyFont(
       item.fontName ?? "",
