@@ -1,0 +1,31 @@
+{
+  "name": "editpdf-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "build:wasm": "wasm-pack build rust/pdf-core --target web --release --out-dir ../../src/wasm-pkg --no-pack && node -e \"require('fs').mkdirSync('public/wasm',{recursive:true});require('fs').copyFileSync('src/wasm-pkg/pdf_core_bg.wasm','public/wasm/pdf_core_bg.wasm')\"",
+    "test:rust": "cargo test --manifest-path rust/pdf-core/Cargo.toml"
+  },
+  "dependencies": {
+    "docx": "^9.1.1",
+    "lucide-react": "^0.511.0",
+    "mammoth": "^1.9.0",
+    "next": "^15.3.3",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.8",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.3",
+    "wasm-pack": "^0.13.1"
+  }
+}

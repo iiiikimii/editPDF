@@ -1,0 +1,147 @@
+export interface PageInfo {
+  pageNumber: number;
+  width: number;
+  height: number;
+  rotation: number;
+}
+
+export interface PdfMetadata {
+  title: string;
+  author: string;
+  subject: string;
+  keywords: string;
+  creator: string;
+}
+
+export interface PdfInfo {
+  pageCount: number;
+  fileSize: number;
+  version: string;
+  pages: PageInfo[];
+  metadata: PdfMetadata;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type AnnotationKind =
+  | "text"
+  | "whiteout"
+  | "redact"
+  | "highlight"
+  | "rect"
+  | "line"
+  | "freehand"
+  | "note"
+  | "image";
+
+export interface CanvasAnnotation {
+  id: string;
+  page: number;
+  kind: AnnotationKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  fontSize: number;
+  bold: boolean;
+  italic: boolean;
+  color: string;
+  fillColor: string;
+  opacity: number;
+  strokeWidth: number;
+  points: Point[];
+  /** Client-side preview URL (data URL) for images/signatures */
+  imageDataUrl?: string;
+  /** Raw JPEG byte array passed to Rust/WASM when flattening to PDF */
+  imageJpegBytes?: number[];
+  imageWidthPx?: number;
+  imageHeightPx?: number;
+}
+
+export type RichBlockKind =
+  | "heading1"
+  | "heading2"
+  | "heading3"
+  | "paragraph"
+  | "bullet"
+  | "numbered"
+  | "quote"
+  | "divider";
+
+export interface RichBlock {
+  id: string;
+  kind: RichBlockKind;
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  align: "left" | "center" | "right";
+  color: string;
+  fontSize?: number;
+}
+
+export interface RichDocumentSpec {
+  title: string;
+  author: string;
+  pageWidth: number;
+  pageHeight: number;
+  margin: number;
+  fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  bodyFontSize: number;
+  lineHeight: number;
+  showPageNumbers: boolean;
+  headerText: string;
+  footerText: string;
+  blocks: RichBlock[];
+}
+
+export type EditorTool =
+  | "select"
+  | "text"
+  | "highlight"
+  | "whiteout"
+  | "redact"
+  | "rect"
+  | "line"
+  | "freehand"
+  | "note"
+  | "image"
+  | "signature";
+
+export type RibbonTab = "home" | "edit" | "annotate" | "pages" | "convert" | "sign";
+
+export type EditorMode = "pdf" | "document";
+
+export interface FolderItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  color: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocumentRecord {
+  id: string;
+  name: string;
+  folderId: string | null;
+  mode: EditorMode;
+  size: number;
+  pageCount: number;
+  pdfBytes: Uint8Array;
+  annotations: CanvasAnnotation[];
+  richDoc?: RichDocumentSpec;
+  starred: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StorageStats {
+  folderCount: number;
+  documentCount: number;
+  totalBytes: number;
+}
