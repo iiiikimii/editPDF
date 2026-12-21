@@ -50,6 +50,10 @@ export interface CanvasAnnotation {
   fontSize: number;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
+  align?: "left" | "center" | "right";
+  /** Links an edited text overlay back to a detected original PDF text block */
+  sourceBlockId?: string;
   color: string;
   fillColor: string;
   opacity: number;
@@ -100,6 +104,7 @@ export interface RichDocumentSpec {
 }
 
 export type EditorTool =
+  | "edit-pdf"
   | "select"
   | "text"
   | "highlight"
@@ -112,7 +117,21 @@ export type EditorTool =
   | "image"
   | "signature";
 
-export type RibbonTab = "home" | "edit" | "annotate" | "pages" | "convert" | "sign";
+export type RibbonTab = "home" | "insert" | "pages" | "convert";
+
+export interface DetectedTextBlock {
+  id: string;
+  page: number;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  bold: boolean;
+  italic: boolean;
+}
 
 export type EditorMode = "pdf" | "document";
 
