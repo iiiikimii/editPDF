@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Rust / Cargo (keep compiled WASM bundle in web/src/wasm-pkg tracked for zero-config Vercel deploy)
+rust/pdf-core/target/
+target/
+**/*.rs.bk
+
+# Vercel
+.vercel/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

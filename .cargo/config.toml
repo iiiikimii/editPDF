@@ -1,0 +1,22 @@
+# SSD-friendly Cargo configuration
+# Keeps local Rust build artifacts small and minimizes disk writes.
+
+[build]
+# Avoid excessive incremental cache writes on SSDs for small-to-medium WASM crates
+incremental = false
+
+[profile.dev]
+# Minimal debug info cuts binary/object file sizes and SSD write volume significantly
+debug = 1
+
+[profile.dev.package."*"]
+# Skip debug symbols for third-party dependencies to save gigabytes of disk I/O
+debug = false
+opt-level = 1
+
+[profile.release]
+# Compact WASM output for fast browser loading on Vercel
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
