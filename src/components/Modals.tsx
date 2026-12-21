@@ -18,7 +18,7 @@ import type { DocumentRecord } from "@/types/editor";
 import { imageToJpegPayload } from "@/lib/converters/office";
 
 /* -------------------------------------------------------------------------- */
-/* Signature Studio Modal                                                     */
+/* Studio Tanda Tangan                                                        */
 /* -------------------------------------------------------------------------- */
 
 interface SignatureModalProps {
@@ -35,7 +35,7 @@ interface SignatureModalProps {
 export function SignatureModal({ open, onClose, onInsertSignature }: SignatureModalProps) {
   const [tab, setTab] = useState<"draw" | "type" | "upload">("draw");
   const [inkColor, setInkColor] = useState("#0f172a");
-  const [typedName, setTypedName] = useState("Your Signature");
+  const [typedName, setTypedName] = useState("Nama Anda");
   const [hasDrawn, setHasDrawn] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -117,7 +117,7 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
       ctx.font = 'italic 58px "Georgia", "Brush Script MT", serif';
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(typedName || "Signature", c.width / 2, c.height / 2);
+      ctx.fillText(typedName || "Tanda Tangan", c.width / 2, c.height / 2);
       dataUrl = c.toDataURL("image/png");
     }
     if (!dataUrl) return;
@@ -139,13 +139,13 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
       <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-[#2b579a] dark:bg-blue-500/15 dark:text-blue-400">
               <PenTool className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold">Signature Studio</h3>
+              <h3 className="text-sm font-semibold">Buat Tanda Tangan</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Draw, type, or upload a signature to place on your PDF
+                Gambar, ketik, atau upload tanda tangan untuk ditempel di PDF
               </p>
             </div>
           </div>
@@ -157,13 +157,13 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="space-y-4 p-5">
           <div className="flex gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
             {(
               [
-                { id: "draw", label: "Draw", icon: PenTool },
-                { id: "type", label: "Type", icon: Type },
-                { id: "upload", label: "Upload", icon: Upload },
+                { id: "draw", label: "Gambar", icon: PenTool },
+                { id: "type", label: "Ketik", icon: Type },
+                { id: "upload", label: "Upload Gambar", icon: Upload },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -173,7 +173,7 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
                   onClick={() => setTab(item.id)}
                   className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
                     tab === item.id
-                      ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
+                      ? "bg-white text-[#2b579a] shadow-xs dark:bg-slate-900 dark:text-blue-400"
                       : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
                   }`}
                 >
@@ -187,14 +187,14 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
           {tab !== "upload" && (
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">Ink:</span>
+                <span className="text-xs font-medium text-slate-500">Warna Tinta:</span>
                 {["#0f172a", "#1d4ed8", "#991b1b"].map((c) => (
                   <button
                     key={c}
                     onClick={() => setInkColor(c)}
                     className={`h-6 w-6 rounded-full border-2 transition ${
                       inkColor === c
-                        ? "scale-110 border-indigo-500"
+                        ? "scale-110 border-[#2b579a]"
                         : "border-slate-300 dark:border-slate-600"
                     }`}
                     style={{ backgroundColor: c }}
@@ -206,7 +206,7 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
                   onClick={clearCanvas}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
-                  <Eraser className="h-3.5 w-3.5" /> Clear
+                  <Eraser className="h-3.5 w-3.5" /> Bersihkan
                 </button>
               )}
             </div>
@@ -233,23 +233,23 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
                 type="text"
                 value={typedName}
                 onChange={(e) => setTypedName(e.target.value)}
-                placeholder="Type your full name"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+                placeholder="Ketik nama lengkap Anda"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
               />
               <div
                 className="flex h-32 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-4xl italic"
                 style={{ fontFamily: '"Georgia", serif', color: inkColor }}
               >
-                {typedName || "Your Signature"}
+                {typedName || "Tanda Tangan"}
               </div>
             </div>
           )}
 
           {tab === "upload" && (
-            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-800/50">
-              <Upload className="h-6 w-6 text-indigo-500" />
-              <span className="text-sm font-medium">Upload signature image (PNG / JPEG)</span>
-              <span className="text-xs text-slate-500">Processed locally in your browser</span>
+            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800/50">
+              <Upload className="h-6 w-6 text-[#2b579a]" />
+              <span className="text-sm font-medium">Upload foto tanda tangan (PNG / JPEG)</span>
+              <span className="text-xs text-slate-500">Diproses lokal di browser Anda</span>
               <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
             </label>
           )}
@@ -261,14 +261,14 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
               onClick={onClose}
               className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              Cancel
+              Batal
             </button>
             <button
               disabled={tab === "draw" && !hasDrawn}
               onClick={commitDrawOrType}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
             >
-              <Check className="h-3.5 w-3.5" /> Place on Page
+              <Check className="h-3.5 w-3.5" /> Tempel ke Halaman
             </button>
           </div>
         )}
@@ -278,7 +278,7 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
 }
 
 /* -------------------------------------------------------------------------- */
-/* Watermark Modal                                                            */
+/* Modal Watermark                                                            */
 /* -------------------------------------------------------------------------- */
 
 interface WatermarkModalProps {
@@ -294,7 +294,7 @@ interface WatermarkModalProps {
 }
 
 export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) {
-  const [text, setText] = useState("CONFIDENTIAL");
+  const [text, setText] = useState("RAHASIA");
   const [fontSize, setFontSize] = useState(52);
   const [opacity, setOpacity] = useState(0.22);
   const [angle, setAngle] = useState(38);
@@ -307,10 +307,13 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <Stamp className="h-4 w-4 text-indigo-600" />
-            <h3 className="text-sm font-semibold">Add Watermark (All Pages)</h3>
+            <Stamp className="h-4 w-4 text-[#2b579a]" />
+            <h3 className="text-sm font-semibold">Tambah Watermark (Semua Halaman)</h3>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -318,19 +321,19 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
         <div className="space-y-4 p-5">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Watermark Text
+              Teks Watermark
             </label>
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Font Size ({fontSize}pt)
+                Ukuran ({fontSize}pt)
               </label>
               <input
                 type="range"
@@ -338,12 +341,12 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
                 max={100}
                 value={fontSize}
                 onChange={(e) => setFontSize(Number(e.target.value))}
-                className="w-full accent-indigo-600"
+                className="w-full accent-[#2b579a]"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Opacity ({Math.round(opacity * 100)}%)
+                Transparansi ({Math.round(opacity * 100)}%)
               </label>
               <input
                 type="range"
@@ -352,7 +355,7 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
                 step={0.02}
                 value={opacity}
                 onChange={(e) => setOpacity(Number(e.target.value))}
-                className="w-full accent-indigo-600"
+                className="w-full accent-[#2b579a]"
               />
             </div>
           </div>
@@ -360,7 +363,7 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Angle ({angle}°)
+                Kemiringan ({angle}°)
               </label>
               <input
                 type="range"
@@ -368,12 +371,12 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
                 max={60}
                 value={angle}
                 onChange={(e) => setAngle(Number(e.target.value))}
-                className="w-full accent-indigo-600"
+                className="w-full accent-[#2b579a]"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Color
+                Warna
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -393,7 +396,7 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
             onClick={onClose}
             className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            Cancel
+            Batal
           </button>
           <button
             disabled={!text.trim()}
@@ -401,9 +404,9 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
               onApply({ text, fontSize, opacity, angle, color });
               onClose();
             }}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+            className="rounded-xl bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
           >
-            Apply in Rust/WASM
+            Terapkan Watermark
           </button>
         </div>
       </div>
@@ -412,7 +415,7 @@ export function WatermarkModal({ open, onClose, onApply }: WatermarkModalProps) 
 }
 
 /* -------------------------------------------------------------------------- */
-/* Merge PDFs Modal                                                           */
+/* Modal Gabung PDF                                                           */
 /* -------------------------------------------------------------------------- */
 
 interface MergeModalProps {
@@ -424,7 +427,7 @@ interface MergeModalProps {
 
 export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProps) {
   const [selected, setSelected] = useState<string[]>([]);
-  const [outputName, setOutputName] = useState("Merged Document.pdf");
+  const [outputName, setOutputName] = useState("Dokumen Gabungan.pdf");
 
   useEffect(() => {
     if (open) {
@@ -443,10 +446,13 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-indigo-600" />
-            <h3 className="text-sm font-semibold">Merge PDFs (Rust Engine)</h3>
+            <Layers className="h-4 w-4 text-[#2b579a]" />
+            <h3 className="text-sm font-semibold">Gabung PDF (Merge)</h3>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -454,17 +460,17 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
         <div className="space-y-3 p-5">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Output File Name
+              Nama File Hasil
             </label>
             <input
               value={outputName}
               onChange={(e) => setOutputName(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
 
           <p className="text-xs text-slate-500">
-            Select 2 or more PDFs in the order you want them combined:
+            Pilih minimal 2 file PDF sesuai urutan penggabungan:
           </p>
           <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
             {documents.map((doc) => {
@@ -476,15 +482,15 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
                   onClick={() => toggle(doc.id)}
                   className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
                     isSelected
-                      ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15"
+                      ? "border-[#2b579a] bg-blue-50/70 dark:bg-blue-500/15"
                       : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   }`}
                 >
                   <span className="truncate font-medium">{doc.name}</span>
-                  <span className="ml-2 flex items-center gap-2 shrink-0 text-slate-500">
-                    {doc.pageCount}p
+                  <span className="ml-2 flex shrink-0 items-center gap-2 text-slate-500">
+                    {doc.pageCount} hal
                     {isSelected && (
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2b579a] text-[10px] font-bold text-white">
                         {orderIdx + 1}
                       </span>
                     )}
@@ -500,17 +506,17 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
             onClick={onClose}
             className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            Cancel
+            Batal
           </button>
           <button
             disabled={selected.length < 2}
             onClick={() => {
-              onMerge(selected, outputName || "Merged Document.pdf");
+              onMerge(selected, outputName || "Dokumen Gabungan.pdf");
               onClose();
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
           >
-            <FilePlus2 className="h-3.5 w-3.5" /> Merge ({selected.length})
+            <FilePlus2 className="h-3.5 w-3.5" /> Gabungkan ({selected.length})
           </button>
         </div>
       </div>
@@ -519,7 +525,7 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
 }
 
 /* -------------------------------------------------------------------------- */
-/* Split / Extract Pages Modal                                                */
+/* Modal Pisah / Ekstrak Halaman                                              */
 /* -------------------------------------------------------------------------- */
 
 interface SplitModalProps {
@@ -537,7 +543,7 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
   useEffect(() => {
     if (open) {
       setRangeText(pageCount > 1 ? `1-${Math.min(2, pageCount)}` : "1");
-      setOutputName(`${docName.replace(/\.pdf$/i, "")} (Extracted).pdf`);
+      setOutputName(`${docName.replace(/\.pdf$/i, "")} (Ekstrak).pdf`);
     }
   }, [open, pageCount, docName]);
 
@@ -570,10 +576,13 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <Scissors className="h-4 w-4 text-indigo-600" />
-            <h3 className="text-sm font-semibold">Split / Extract Pages</h3>
+            <Scissors className="h-4 w-4 text-[#2b579a]" />
+            <h3 className="text-sm font-semibold">Pisah / Ekstrak Halaman</h3>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -581,25 +590,25 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
         <div className="space-y-4 p-5">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Pages to Extract (1 to {pageCount}, e.g. <code>1-3, 5</code>)
+              Halaman yang Diambil (1 sampai {pageCount}, contoh: <code>1-3, 5</code>)
             </label>
             <input
               value={rangeText}
               onChange={(e) => setRangeText(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
             <p className="mt-1 text-xs text-slate-500">
-              Matched {parsedPages.length} page{parsedPages.length === 1 ? "" : "s"}
+              Terpilih {parsedPages.length} halaman
             </p>
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              New Document Name
+              Nama Dokumen Baru
             </label>
             <input
               value={outputName}
               onChange={(e) => setOutputName(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
         </div>
@@ -609,17 +618,17 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
             onClick={onClose}
             className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            Cancel
+            Batal
           </button>
           <button
             disabled={parsedPages.length === 0}
             onClick={() => {
-              onExtract(parsedPages, outputName || "Extracted.pdf");
+              onExtract(parsedPages, outputName || "Ekstrak.pdf");
               onClose();
             }}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+            className="rounded-xl bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
           >
-            Extract into Workspace
+            Simpan ke Workspace
           </button>
         </div>
       </div>

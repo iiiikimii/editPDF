@@ -45,7 +45,6 @@ export function WordStudioEditor({
   busy,
 }: WordStudioEditorProps) {
   const [activeBlockId, setActiveBlockId] = useState<string | null>(doc.blocks[0]?.id ?? null);
-
   const activeBlock = doc.blocks.find((b) => b.id === activeBlockId) ?? doc.blocks[0] ?? null;
 
   const updateBlock = (id: string, patch: Partial<RichBlock>) => {
@@ -95,14 +94,13 @@ export function WordStudioEditor({
       ? 'Georgia, "Times New Roman", serif'
       : doc.fontFamily === "Courier"
         ? '"Courier New", monospace'
-        : 'Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+        : 'Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-[#eef1f6] dark:bg-[#0b1120]">
-      {/* Word-Like Formatting Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2 dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex flex-1 flex-col overflow-hidden bg-[#f0f2f5] dark:bg-[#0f172a]">
+      {/* Slim Contextual Word Block Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-[#f8fafc] px-4 py-1.5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-1">
-          {/* Font & Page Settings */}
           <select
             value={doc.fontFamily}
             onChange={(e) =>
@@ -111,11 +109,11 @@ export function WordStudioEditor({
                 fontFamily: e.target.value as RichDocumentSpec["fontFamily"],
               })
             }
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+            className="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
           >
-            <option value="Helvetica">Helvetica (Sans)</option>
-            <option value="Times-Roman">Times (Serif)</option>
-            <option value="Courier">Courier (Mono)</option>
+            <option value="Helvetica">Sans-Serif (Arial)</option>
+            <option value="Times-Roman">Times New Roman</option>
+            <option value="Courier">Courier New</option>
           </select>
 
           <select
@@ -128,24 +126,23 @@ export function WordStudioEditor({
                 pageHeight: isLetter ? 792 : 841.89,
               });
             }}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+            className="rounded border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
           >
-            <option value="a4">A4</option>
+            <option value="a4">Kertas A4</option>
             <option value="letter">US Letter</option>
           </select>
 
-          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
-          {/* Block Style Buttons */}
           {(
             [
-              { kind: "heading1", icon: Heading1, title: "Heading 1" },
-              { kind: "heading2", icon: Heading2, title: "Heading 2" },
-              { kind: "heading3", icon: Heading3, title: "Heading 3" },
-              { kind: "paragraph", icon: Type, title: "Paragraph" },
-              { kind: "bullet", icon: List, title: "Bullet list" },
-              { kind: "numbered", icon: ListOrdered, title: "Numbered list" },
-              { kind: "quote", icon: Quote, title: "Blockquote" },
+              { kind: "heading1", icon: Heading1, title: "Judul 1" },
+              { kind: "heading2", icon: Heading2, title: "Judul 2" },
+              { kind: "heading3", icon: Heading3, title: "Judul 3" },
+              { kind: "paragraph", icon: Type, title: "Paragraf Biasa" },
+              { kind: "bullet", icon: List, title: "Daftar Poin" },
+              { kind: "numbered", icon: ListOrdered, title: "Daftar Nomor" },
+              { kind: "quote", icon: Quote, title: "Kutipan" },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -156,10 +153,10 @@ export function WordStudioEditor({
                 type="button"
                 title={item.title}
                 onClick={() => activeBlock && updateBlock(activeBlock.id, { kind: item.kind })}
-                className={`rounded-lg p-1.5 transition ${
+                className={`rounded p-1.5 transition ${
                   isActive
-                    ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-300"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25 dark:text-blue-300"
+                    : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -167,16 +164,16 @@ export function WordStudioEditor({
             );
           })}
 
-          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <div className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
 
           <button
             type="button"
             title="Bold"
             onClick={() => activeBlock && updateBlock(activeBlock.id, { bold: !activeBlock.bold })}
-            className={`rounded-lg p-1.5 ${
+            className={`rounded p-1.5 ${
               activeBlock?.bold
-                ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300"
             }`}
           >
             <Bold className="h-3.5 w-3.5" />
@@ -187,10 +184,10 @@ export function WordStudioEditor({
             onClick={() =>
               activeBlock && updateBlock(activeBlock.id, { italic: !activeBlock.italic })
             }
-            className={`rounded-lg p-1.5 ${
+            className={`rounded p-1.5 ${
               activeBlock?.italic
-                ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300"
             }`}
           >
             <Italic className="h-3.5 w-3.5" />
@@ -198,9 +195,9 @@ export function WordStudioEditor({
 
           {(
             [
-              { align: "left", icon: AlignLeft },
-              { align: "center", icon: AlignCenter },
-              { align: "right", icon: AlignRight },
+              { align: "left", icon: AlignLeft, title: "Rata Kiri" },
+              { align: "center", icon: AlignCenter, title: "Rata Tengah" },
+              { align: "right", icon: AlignRight, title: "Rata Kanan" },
             ] as const
           ).map((a) => {
             const Icon = a.icon;
@@ -208,11 +205,12 @@ export function WordStudioEditor({
               <button
                 key={a.align}
                 type="button"
+                title={a.title}
                 onClick={() => activeBlock && updateBlock(activeBlock.id, { align: a.align })}
-                className={`rounded-lg p-1.5 ${
+                className={`rounded p-1.5 ${
                   activeBlock?.align === a.align
-                    ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/25"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                    : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -222,40 +220,39 @@ export function WordStudioEditor({
 
           <button
             type="button"
-            title="Insert horizontal divider"
+            title="Garis Pemisah"
             onClick={() => addBlockAfter(activeBlock?.id ?? null, "divider")}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded p-1.5 text-slate-600 hover:bg-slate-200/60 dark:text-slate-300"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {/* Compile & Export Actions */}
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onExportDocx}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
           >
-            <FileDown className="h-3.5 w-3.5 text-blue-600" />
-            Export .docx
+            <FileDown className="h-3.5 w-3.5 text-[#2b579a]" />
+            Simpan .docx
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={onCompileToPdf}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-teal-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#2b579a] px-3 py-1 text-xs font-semibold text-white shadow-xs hover:bg-[#1e437a] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-            Sync to PDF (Rust/WASM)
+            Terapkan ke PDF
           </button>
         </div>
       </div>
 
-      {/* Realistic Paper Document Sheet */}
-      <div className="flex-1 overflow-y-auto px-4 py-8 sm:px-8">
+      {/* Realistic Microsoft Word Paper Sheet */}
+      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div
-          className="mx-auto min-h-[842px] max-w-[760px] rounded-md bg-white px-10 py-12 text-slate-900 shadow-[0_12px_40px_-10px_rgba(15,23,42,0.18)] ring-1 ring-slate-200 sm:px-14"
+          className="mx-auto min-h-[842px] max-w-[760px] bg-white px-10 py-12 text-slate-900 shadow-[0_4px_24px_rgba(15,23,42,0.14)] ring-1 ring-slate-300/80 sm:px-14"
           style={{ fontFamily: fontStyle }}
         >
           {/* Running Header */}
@@ -263,7 +260,7 @@ export function WordStudioEditor({
             <input
               value={doc.headerText}
               onChange={(e) => onChange({ ...doc, headerText: e.target.value })}
-              placeholder="Running header text..."
+              placeholder="Teks header halaman..."
               className="w-1/2 bg-transparent outline-none focus:text-slate-700"
             />
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px]">
@@ -271,13 +268,13 @@ export function WordStudioEditor({
                 type="checkbox"
                 checked={doc.showPageNumbers}
                 onChange={(e) => onChange({ ...doc, showPageNumbers: e.target.checked })}
-                className="accent-indigo-600"
+                className="accent-[#2b579a]"
               />
-              Page Numbers
+              Nomor Halaman
             </label>
           </div>
 
-          {/* Editable Document Blocks */}
+          {/* Editable Blocks */}
           <div className="space-y-2.5">
             {doc.blocks.map((block, idx) => {
               const isSelected = block.id === activeBlockId;
@@ -288,14 +285,14 @@ export function WordStudioEditor({
                     key={block.id}
                     onClick={() => setActiveBlockId(block.id)}
                     className={`group flex items-center gap-2 py-2 ${
-                      isSelected ? "rounded bg-indigo-50/50 px-2" : ""
+                      isSelected ? "rounded bg-blue-50/50 px-2" : ""
                     }`}
                   >
                     <hr className="flex-1 border-slate-300" />
                     <button
                       type="button"
                       onClick={() => removeBlock(block.id)}
-                      className="opacity-0 text-slate-400 hover:text-rose-600 group-hover:opacity-100"
+                      className="text-slate-400 opacity-0 hover:text-rose-600 group-hover:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -311,7 +308,7 @@ export function WordStudioEditor({
                     : block.kind === "heading3"
                       ? "text-lg font-semibold"
                       : block.kind === "quote"
-                        ? "border-l-4 border-indigo-500 pl-4 italic text-slate-600"
+                        ? "border-l-4 border-[#2b579a] pl-4 italic text-slate-600"
                         : "text-[15px] leading-relaxed";
 
               const alignClass =
@@ -325,14 +322,14 @@ export function WordStudioEditor({
                 <div
                   key={block.id}
                   className={`group relative flex items-start gap-2 rounded-lg px-2 py-1 transition ${
-                    isSelected ? "bg-indigo-50/40 ring-1 ring-indigo-200/80" : "hover:bg-slate-50/70"
+                    isSelected ? "bg-blue-50/40 ring-1 ring-blue-200/80" : "hover:bg-slate-50/70"
                   }`}
                 >
                   {block.kind === "bullet" && (
-                    <span className="mt-1.5 select-none text-indigo-600">•</span>
+                    <span className="mt-1.5 select-none text-[#2b579a]">•</span>
                   )}
                   {block.kind === "numbered" && (
-                    <span className="mt-1 select-none text-xs font-semibold text-indigo-600">
+                    <span className="mt-1 select-none text-xs font-semibold text-[#2b579a]">
                       {idx + 1}.
                     </span>
                   )}
@@ -351,15 +348,19 @@ export function WordStudioEditor({
                             ? block.kind
                             : "paragraph"
                         );
-                      } else if (e.key === "Backspace" && block.text === "" && doc.blocks.length > 1) {
+                      } else if (
+                        e.key === "Backspace" &&
+                        block.text === "" &&
+                        doc.blocks.length > 1
+                      ) {
                         e.preventDefault();
                         removeBlock(block.id);
                       }
                     }}
                     placeholder={
                       block.kind.startsWith("heading")
-                        ? "Heading title..."
-                        : "Write here (Enter for new block)..."
+                        ? "Tulis judul di sini..."
+                        : "Ketik di sini (tekan Enter untuk paragraf baru)..."
                     }
                     style={{
                       color: block.color || "#0f172a",
@@ -369,7 +370,6 @@ export function WordStudioEditor({
                     className={`w-full resize-none bg-transparent outline-none ${sizeClass} ${alignClass}`}
                   />
 
-                  {/* Subtle Block Controls */}
                   <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                     <button
                       type="button"
@@ -398,35 +398,35 @@ export function WordStudioEditor({
             })}
           </div>
 
-          {/* Add Block Bar */}
+          {/* Quick Add Block Bar */}
           <div className="mt-6 flex flex-wrap gap-1.5 border-t border-dashed border-slate-200 pt-4">
             <button
               type="button"
               onClick={() => addBlockAfter(activeBlock?.id ?? null, "paragraph")}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
             >
-              <Plus className="h-3 w-3" /> Paragraph
+              <Plus className="h-3 w-3" /> Paragraf
             </button>
             <button
               type="button"
               onClick={() => addBlockAfter(activeBlock?.id ?? null, "heading2")}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
             >
-              <Plus className="h-3 w-3" /> Section Heading
+              <Plus className="h-3 w-3" /> Subjudul
             </button>
             <button
               type="button"
               onClick={() => addBlockAfter(activeBlock?.id ?? null, "bullet")}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
             >
-              <Plus className="h-3 w-3" /> Bullet Item
+              <Plus className="h-3 w-3" /> Poin Daftar
             </button>
             <button
               type="button"
               onClick={() => addBlockAfter(activeBlock?.id ?? null, "quote")}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
             >
-              <Plus className="h-3 w-3" /> Callout Quote
+              <Plus className="h-3 w-3" /> Kutipan
             </button>
           </div>
 
@@ -435,10 +435,10 @@ export function WordStudioEditor({
             <input
               value={doc.footerText}
               onChange={(e) => onChange({ ...doc, footerText: e.target.value })}
-              placeholder="Running footer text..."
+              placeholder="Teks footer halaman..."
               className="w-2/3 bg-transparent outline-none focus:text-slate-700"
             />
-            {doc.showPageNumbers && <span>Page 1 of N</span>}
+            {doc.showPageNumbers && <span>Halaman 1 dari N</span>}
           </div>
         </div>
       </div>
