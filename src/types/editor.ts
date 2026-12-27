@@ -59,6 +59,8 @@ export interface CanvasAnnotation {
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   /** Optional display font stack matching the uploaded PDF's original font or chosen Word font */
   displayFont?: string;
+  /** Exact @font-face identifier loaded by PDF.js from the uploaded PDF itself */
+  pdfFontId?: string;
   fontSize: number;
   bold: boolean;
   italic: boolean;
@@ -144,6 +146,8 @@ export interface DetectedTextBlock {
   /** Raw font name / CSS family detected from the uploaded PDF */
   displayFont?: string;
   rawFontName?: string;
+  /** Exact @font-face identifier registered by PDF.js for this uploaded PDF */
+  pdfFontId?: string;
   bold: boolean;
   italic: boolean;
 }

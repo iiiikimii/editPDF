@@ -46,25 +46,36 @@ export const FONT_PRESETS: FontPreset[] = [
   },
 ];
 
+/**
+ * Resolves the CSS font-family stack.
+ * When `pdfFontId` (the exact @font-face loaded by PDF.js from the uploaded PDF) is present
+ * and the user has NOT manually switched to a different preset font, we put `pdfFontId` FIRST
+ * so the edited text renders in the EXACT original embedded font of the uploaded PDF!
+ */
 export function resolveCssFontStack(
   pdfFamily: "Helvetica" | "Times-Roman" | "Courier",
-  displayFont?: string
+  displayFont?: string,
+  pdfFontId?: string
 ): string {
-  if (displayFont) {
+  const baseStack =
+    pdfFamily === "Times-Roman"
+      ? '"Times New Roman", Times, Georgia, serif'
+      : pdfFamily === "Courier"
+        ? '"Courier New", Consolas, ui-monospace, monospace'
+        : 'Arial, Helvetica, "Helvetica Neue", sans-serif';
+
+  let chosenStack = baseStack;
+  if (displayFont && displayFont !== "Asli File") {
     const preset = FONT_PRESETS.find((f) => f.id.toLowerCase() === displayFont.toLowerCase());
-    if (preset) return preset.cssStack;
-    // Use the exact uploaded PDF font name first, falling back to the matching PDF core stack
-    const baseStack =
-      pdfFamily === "Times-Roman"
-        ? '"Times New Roman", Georgia, serif'
-        : pdfFamily === "Courier"
-          ? '"Courier New", ui-monospace, monospace'
-          : 'Arial, Helvetica, sans-serif';
-    return `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
+    chosenStack = preset
+      ? preset.cssStack
+      : `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
   }
-  if (pdfFamily === "Times-Roman") return '"Times New Roman", Georgia, serif';
-  if (pdfFamily === "Courier") return '"Courier New", ui-monospace, monospace';
-  return 'Arial, Helvetica, "Helvetica Neue", sans-serif';
+
+  if (pdfFontId && (!displayFont || displayFont === "Asli File")) {
+    return `"${pdfFontId.replace(/"/g, "")}", ${chosenStack}`;
+  }
+  return chosenStack;
 }
 
 export function resolvePdfFamilyFromDisplay(
@@ -98,6 +109,7 @@ interface RawSpan {
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   displayFont: string;
   rawFontName: string;
+  pdfFontId: string;
   bold: boolean;
   italic: boolean;
 }
@@ -109,6 +121,7 @@ function classifyFont(
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   displayFont: string;
   rawFontName: string;
+  pdfFontId: string;
   bold: boolean;
   italic: boolean;
 } {
@@ -157,6 +170,7 @@ function classifyFont(
     fontFamily,
     displayFont,
     rawFontName: cleanedRaw || displayFont,
+    pdfFontId: fontName || "",
     bold,
     italic,
   };
@@ -172,10 +186,6 @@ function rgbToHex(r: number, g: number, b: number): string {
 
 let measureCanvas: HTMLCanvasElement | null = null;
 
-/**
- * Measures rendered single-line text pixel width accurately so inline PDF text
- * boxes expand horizontally when typing instead of wrapping downward over lines below.
- */
 export function measureInlineTextWidthPx(
   text: string,
   fontSizePx: number,
@@ -191,10 +201,6 @@ export function measureInlineTextWidthPx(
   return ctx.measureText(text).width;
 }
 
-/**
- * Analyzes all extracted text lines of an uploaded PDF page to determine
- * the document's dominant font family & size so edits automatically match the file.
- */
 export function analyzeDocumentFontProfile(
   blocks: DetectedTextBlock[]
 ): DocumentFontProfile | null {
@@ -206,7 +212,13 @@ export function analyzeDocumentFontProfile(
 
   for (const b of blocks) {
     const weight = Math.max(1, b.text.trim().length);
-    const disp = b.displayFont || (b.fontFamily === "Times-Roman" ? "Times New Roman" : b.fontFamily === "Courier" ? "Courier New" : "Arial");
+    const disp =
+      b.displayFont ||
+      (b.fontFamily === "Times-Roman"
+        ? "Times New Roman"
+        : b.fontFamily === "Courier"
+          ? "Courier New"
+          : "Arial");
     displayWeights.set(disp, (displayWeights.get(disp) ?? 0) + weight);
     const roundedSize = Math.round(b.fontSize);
     sizeWeights.set(roundedSize, (sizeWeights.get(roundedSize) ?? 0) + weight);
@@ -239,11 +251,6 @@ export function analyzeDocumentFontProfile(
   };
 }
 
-/**
- * Samples the actual background color and text ink color of a detected PDF text block
- * directly from the rendered canvas so editing text on colored headers, tables, or
- * tinted cards blends seamlessly without leaving white patches.
- */
 export function sampleBlockColorsFromCanvas(
   canvas: HTMLCanvasElement | null,
   block: Pick<DetectedTextBlock, "x" | "y" | "width" | "height">
@@ -255,10 +262,10 @@ export function sampleBlockColorsFromCanvas(
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return fallback;
 
-    const px = Math.max(0, Math.floor(block.x * canvas.width) - 2);
-    const py = Math.max(0, Math.floor(block.y * canvas.height) - 2);
-    const pw = Math.max(4, Math.min(canvas.width - px, Math.ceil(block.width * canvas.width) + 4));
-    const ph = Math.max(4, Math.min(canvas.height - py, Math.ceil(block.height * canvas.height) + 4));
+    const px = Math.max(0, Math.floor(block.x * canvas.width) - 1);
+    const py = Math.max(0, Math.floor(block.y * canvas.height) - 1);
+    const pw = Math.max(4, Math.min(canvas.width - px, Math.ceil(block.width * canvas.width) + 2));
+    const ph = Math.max(4, Math.min(canvas.height - py, Math.ceil(block.height * canvas.height) + 2));
 
     const { data } = ctx.getImageData(px, py, pw, ph);
 
@@ -319,10 +326,6 @@ export function sampleBlockColorsFromCanvas(
   }
 }
 
-/**
- * Extracts clickable, directly editable text lines from a rendered PDF.js page
- * using normalized (0..1) top-left coordinates so edits align seamlessly at any zoom level.
- */
 export async function extractDetectedTextBlocks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pdfjs: any,
@@ -342,11 +345,11 @@ export async function extractDetectedTextBlocks(
     const tx = pdfjs.Util.transform(viewport.transform, item.transform) as number[];
     const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
     const width = Math.max(fontHeight * 0.35, (item.width || 0) * viewport.scale);
-    const height = fontHeight * 1.16;
+    const height = fontHeight * 1.12;
     const x = tx[4];
     const yTop = tx[5] - fontHeight * 0.88;
 
-    const { fontFamily, displayFont, rawFontName, bold, italic } = classifyFont(
+    const { fontFamily, displayFont, rawFontName, pdfFontId, bold, italic } = classifyFont(
       item.fontName ?? "",
       styles[item.fontName]?.fontFamily
     );
@@ -361,6 +364,7 @@ export async function extractDetectedTextBlocks(
       fontFamily,
       displayFont,
       rawFontName,
+      pdfFontId,
       bold,
       italic,
     });
@@ -378,13 +382,15 @@ export async function extractDetectedTextBlocks(
   for (const span of spans) {
     const prev = grouped[grouped.length - 1];
     if (prev) {
-      const sameLine = Math.abs(span.yTop - prev.yTop) <= Math.max(prev.fontSize, span.fontSize) * 0.48;
+      const sameLine =
+        Math.abs(span.yTop - prev.yTop) <= Math.max(prev.fontSize, span.fontSize) * 0.45;
       const similarSize =
-        Math.abs(span.fontSize - prev.fontSize) <= Math.max(prev.fontSize, span.fontSize) * 0.28;
+        Math.abs(span.fontSize - prev.fontSize) <= Math.max(prev.fontSize, span.fontSize) * 0.25;
+      const sameFont = span.pdfFontId === prev.pdfFontId;
       const gap = span.x - (prev.x + prev.width);
-      const closeHorizontally = gap >= -prev.fontSize * 0.4 && gap <= prev.fontSize * 2.1;
+      const closeHorizontally = gap >= -prev.fontSize * 0.4 && gap <= prev.fontSize * 1.9;
 
-      if (sameLine && similarSize && closeHorizontally) {
+      if (sameLine && similarSize && sameFont && closeHorizontally) {
         const needsSpace =
           gap > prev.fontSize * 0.16 &&
           !prev.str.endsWith(" ") &&
@@ -407,8 +413,8 @@ export async function extractDetectedTextBlocks(
   return grouped.map((g, idx) => {
     const normX = Math.max(0, Math.min(0.98, g.x / vw));
     const normY = Math.max(0, Math.min(0.98, g.yTop / vh));
-    const normW = Math.max(0.03, Math.min(1 - normX, (g.width + 6) / vw));
-    const normH = Math.max(0.016, Math.min(1 - normY, (g.height + 1) / vh));
+    const normW = Math.max(0.02, Math.min(1 - normX, (g.width + 1) / vw));
+    const normH = Math.max(0.015, Math.min(1 - normY, g.height / vh));
     return {
       id: `p${pageNumber}_txt_${idx}`,
       page: pageNumber,
@@ -417,10 +423,11 @@ export async function extractDetectedTextBlocks(
       y: normY,
       width: normW,
       height: normH,
-      fontSize: Math.max(8, Math.min(72, Math.round(g.fontSize))),
+      fontSize: Math.max(7, Math.min(72, Math.round(g.fontSize * 2) / 2)),
       fontFamily: g.fontFamily,
       displayFont: g.displayFont,
       rawFontName: g.rawFontName,
+      pdfFontId: g.pdfFontId,
       bold: g.bold,
       italic: g.italic,
     };
