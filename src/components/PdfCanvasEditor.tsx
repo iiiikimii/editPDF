@@ -170,10 +170,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         const task = page.render({ canvasContext: ctx, viewport });
         renderTask = task;
 
-        const [, extracted] = await Promise.all([
-          task.promise,
-          extractDetectedTextBlocks(pdfjs, page, safePage),
-        ]);
+        // Wait for render to finish FIRST so PDF.js populates `page.commonObjs` with real font names!
+        await task.promise;
+        if (cancelled) return;
+        const extracted = await extractDetectedTextBlocks(pdfjs, page, safePage);
 
         if (!cancelled) {
           setDetectedBlocks(extracted);
@@ -276,9 +276,8 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         },
         text: override?.text ?? block.text,
         fontFamily: override?.fontFamily ?? block.fontFamily,
-        // Keep exact original PDF embedded font unless explicitly overridden by user
-        displayFont: override?.displayFont ?? "Asli File",
-        pdfFontId: block.pdfFontId,
+        // Use the accurately detected font from the uploaded PDF (e.g. Times New Roman, Calibri, Arial, Courier New)
+        displayFont: override?.displayFont ?? block.displayFont ?? "Arial",
         fontSize: override?.fontSize ?? block.fontSize,
         bold: block.bold,
         italic: block.italic,
@@ -910,8 +909,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               if (ann.kind === "text") {
                 const hasNewlines = ann.text.includes("\n");
                 const fontPx = ann.fontSize * props.zoom * BASE_PDF_SCALE;
-                // Preserves the exact original PDF embedded font when displayFont === "Asli File"
-                const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont, ann.pdfFontId);
+                const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont);
 
                 return (
                   <div
@@ -1050,9 +1048,9 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           textDecoration: ann.underline ? "underline" : "none",
                           textAlign: ann.align ?? "left",
                           color: ann.color,
-                          lineHeight: 1.08,
+                          lineHeight: `${Math.round(fontPx * 1.14)}px`,
                         }}
-                        className="h-full w-full bg-transparent px-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
+                        className="block h-full w-full border-0 bg-transparent p-0 m-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
                       />
                     ) : (
                       <textarea

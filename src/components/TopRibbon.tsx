@@ -228,7 +228,7 @@ export function TopRibbon(props: TopRibbonProps) {
   const extraFonts = (props.fontProfile?.detectedFonts ?? []).filter(
     (name) => !FONT_PRESETS.some((p) => p.id.toLowerCase() === name.toLowerCase())
   );
-  const activeDisplayFont = props.formatState.displayFont || "Asli File";
+  const activeDisplayFont = props.formatState.displayFont || "Arial";
 
   return (
     <header className="z-30 flex flex-col shadow-xs">

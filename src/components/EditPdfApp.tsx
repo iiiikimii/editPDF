@@ -170,7 +170,7 @@ export function EditPdfApp() {
 
   const [toolDefaults, setToolDefaults] = useState({
     fontFamily: "Helvetica" as "Helvetica" | "Times-Roman" | "Courier",
-    displayFont: "Asli File",
+    displayFont: "Arial",
     fontSize: 12,
     color: "#0f172a",
     fillColor: "",
@@ -498,11 +498,10 @@ export function EditPdfApp() {
   const handleFontProfileDetected = useCallback((profile: DocumentFontProfile | null) => {
     setFontProfile(profile);
     if (profile) {
-      // Keep original PDF font untouched by default ("Asli File") and sync size/fallback family
       setToolDefaults((prev) => ({
         ...prev,
         fontFamily: profile.dominantFamily,
-        displayFont: "Asli File",
+        displayFont: profile.dominantDisplayFont,
         fontSize: profile.dominantSize,
       }));
     }

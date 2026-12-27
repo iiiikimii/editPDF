@@ -47,15 +47,15 @@ export const FONT_PRESETS: FontPreset[] = [
 ];
 
 /**
- * Resolves the CSS font-family stack.
- * When `pdfFontId` (the exact @font-face loaded by PDF.js from the uploaded PDF) is present
- * and the user has NOT manually switched to a different preset font, we put `pdfFontId` FIRST
- * so the edited text renders in the EXACT original embedded font of the uploaded PDF!
+ * Resolves a clean, full-glyph CSS font-family stack matching the PDF font.
+ * IMPORTANT: We intentionally NEVER inject raw PDF.js subset IDs (like "g_d0_f1")
+ * into CSS font-family because subset PDF fonts have custom/incomplete glyph mappings
+ * that garble characters when typing in <input>. Instead we resolve the REAL font name
+ * from PDF.js `page.commonObjs` and map it to its clean matching font stack!
  */
 export function resolveCssFontStack(
   pdfFamily: "Helvetica" | "Times-Roman" | "Courier",
-  displayFont?: string,
-  pdfFontId?: string
+  displayFont?: string
 ): string {
   const baseStack =
     pdfFamily === "Times-Roman"
@@ -64,18 +64,15 @@ export function resolveCssFontStack(
         ? '"Courier New", Consolas, ui-monospace, monospace'
         : 'Arial, Helvetica, "Helvetica Neue", sans-serif';
 
-  let chosenStack = baseStack;
   if (displayFont && displayFont !== "Asli File") {
     const preset = FONT_PRESETS.find((f) => f.id.toLowerCase() === displayFont.toLowerCase());
-    chosenStack = preset
-      ? preset.cssStack
-      : `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
+    if (preset) return preset.cssStack;
+    // Only use human font names (never internal PDF.js g_d0_f1 ids)
+    if (!/^g_d\d+_f\d+$/i.test(displayFont)) {
+      return `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
+    }
   }
-
-  if (pdfFontId && (!displayFont || displayFont === "Asli File")) {
-    return `"${pdfFontId.replace(/"/g, "")}", ${chosenStack}`;
-  }
-  return chosenStack;
+  return baseStack;
 }
 
 export function resolvePdfFamilyFromDisplay(
@@ -89,11 +86,17 @@ export function resolvePdfFamilyFromDisplay(
     lower.includes("georgia") ||
     lower.includes("cambria") ||
     lower.includes("garamond") ||
+    lower.includes("palatino") ||
     (lower.includes("serif") && !lower.includes("sans"))
   ) {
     return "Times-Roman";
   }
-  if (lower.includes("courier") || lower.includes("mono") || lower.includes("consolas")) {
+  if (
+    lower.includes("courier") ||
+    lower.includes("mono") ||
+    lower.includes("consolas") ||
+    lower.includes("menlo")
+  ) {
     return "Courier";
   }
   return "Helvetica";
@@ -109,24 +112,51 @@ interface RawSpan {
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   displayFont: string;
   rawFontName: string;
-  pdfFontId: string;
   bold: boolean;
   italic: boolean;
 }
 
+/**
+ * Reads the real PostScript/TrueType font name from PDF.js `page.commonObjs`
+ * (available after `page.render()` finishes). `item.fontName` alone is only an
+ * opaque ID like "g_d0_f1", whereas `commonObjs.get(fontName).name` contains
+ * the real name like "ABCDEF+TimesNewRomanPS-BoldMT" or "Calibri-Italic".
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function resolveRealPdfFontName(page: any, fontId: string): {
+  realName: string;
+  objBold: boolean;
+  objItalic: boolean;
+} {
+  try {
+    if (page?.commonObjs?.has?.(fontId)) {
+      const fontObj = page.commonObjs.get(fontId);
+      const name = String(fontObj?.name || "");
+      return {
+        realName: name.replace(/^[A-Z]{6}\+/, "").trim(),
+        objBold: Boolean(fontObj?.bold),
+        objItalic: Boolean(fontObj?.italic),
+      };
+    }
+  } catch {
+    // Fallback to textContent styles if commonObjs lookup fails
+  }
+  return { realName: "", objBold: false, objItalic: false };
+}
+
 function classifyFont(
-  fontName: string,
-  styleFamily?: string
+  realName: string,
+  styleFamily: string | undefined,
+  objBold: boolean,
+  objItalic: boolean
 ): {
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   displayFont: string;
   rawFontName: string;
-  pdfFontId: string;
   bold: boolean;
   italic: boolean;
 } {
-  const cleanedRaw = (fontName || "").replace(/^[A-Z]{6}\+/, "").trim();
-  const combined = `${cleanedRaw} ${styleFamily ?? ""}`.toLowerCase();
+  const combined = `${realName} ${styleFamily ?? ""}`.toLowerCase();
 
   let fontFamily: "Helvetica" | "Times-Roman" | "Courier" = "Helvetica";
   let displayFont = "Arial";
@@ -164,13 +194,14 @@ function classifyFont(
     displayFont = "Arial";
   }
 
-  const bold = /bold|black|heavy|demi|semibold|\b700\b|\b800\b|-bd\b/i.test(combined);
-  const italic = /italic|oblique|-it\b/i.test(combined);
+  const bold =
+    objBold || /bold|black|heavy|demi|semibold|\b700\b|\b800\b|-bd\b|_bd\b/i.test(combined);
+  const italic = objItalic || /italic|oblique|-it\b|_it\b/i.test(combined);
+
   return {
     fontFamily,
     displayFont,
-    rawFontName: cleanedRaw || displayFont,
-    pdfFontId: fontName || "",
+    rawFontName: realName || displayFont,
     bold,
     italic,
   };
@@ -326,6 +357,10 @@ export function sampleBlockColorsFromCanvas(
   }
 }
 
+/**
+ * Extracts clickable, directly editable text runs from a rendered PDF.js page.
+ * Call AFTER `page.render().promise` completes so `page.commonObjs` has real font metadata.
+ */
 export async function extractDetectedTextBlocks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pdfjs: any,
@@ -343,15 +378,23 @@ export async function extractDetectedTextBlocks(
     if (item.str.trim().length === 0) continue;
 
     const tx = pdfjs.Util.transform(viewport.transform, item.transform) as number[];
+    // Skip rotated vertical text runs (e.g., sideways watermarks/margin labels) so horizontal edits don't break them
+    const angle = Math.abs(Math.atan2(tx[1], tx[0]));
+    if (angle > 0.25 && Math.abs(angle - Math.PI) > 0.25) continue;
+
     const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
     const width = Math.max(fontHeight * 0.35, (item.width || 0) * viewport.scale);
-    const height = fontHeight * 1.12;
+    // Cover ascenders (0.90) + descenders (0.26) cleanly so no ghost edges remain
+    const height = fontHeight * 1.16;
     const x = tx[4];
-    const yTop = tx[5] - fontHeight * 0.88;
+    const yTop = tx[5] - fontHeight * 0.90;
 
-    const { fontFamily, displayFont, rawFontName, pdfFontId, bold, italic } = classifyFont(
-      item.fontName ?? "",
-      styles[item.fontName]?.fontFamily
+    const { realName, objBold, objItalic } = resolveRealPdfFontName(page, item.fontName ?? "");
+    const { fontFamily, displayFont, rawFontName, bold, italic } = classifyFont(
+      realName,
+      styles[item.fontName]?.fontFamily,
+      objBold,
+      objItalic
     );
 
     spans.push({
@@ -364,7 +407,6 @@ export async function extractDetectedTextBlocks(
       fontFamily,
       displayFont,
       rawFontName,
-      pdfFontId,
       bold,
       italic,
     });
@@ -374,23 +416,28 @@ export async function extractDetectedTextBlocks(
 
   spans.sort((a, b) => {
     const dy = a.yTop - b.yTop;
-    if (Math.abs(dy) > Math.min(a.fontSize, b.fontSize) * 0.45) return dy;
+    if (Math.abs(dy) > Math.min(a.fontSize, b.fontSize) * 0.4) return dy;
     return a.x - b.x;
   });
 
+  // Group adjacent words on the same baseline ONLY within normal word spacing (<= 0.85em)
+  // so table cells and two-column layouts are NEVER merged into one broken box!
   const grouped: RawSpan[] = [];
   for (const span of spans) {
     const prev = grouped[grouped.length - 1];
     if (prev) {
       const sameLine =
-        Math.abs(span.yTop - prev.yTop) <= Math.max(prev.fontSize, span.fontSize) * 0.45;
+        Math.abs(span.yTop - prev.yTop) <= Math.max(prev.fontSize, span.fontSize) * 0.35;
       const similarSize =
-        Math.abs(span.fontSize - prev.fontSize) <= Math.max(prev.fontSize, span.fontSize) * 0.25;
-      const sameFont = span.pdfFontId === prev.pdfFontId;
+        Math.abs(span.fontSize - prev.fontSize) <= Math.max(prev.fontSize, span.fontSize) * 0.15;
+      const sameStyle =
+        span.displayFont === prev.displayFont &&
+        span.bold === prev.bold &&
+        span.italic === prev.italic;
       const gap = span.x - (prev.x + prev.width);
-      const closeHorizontally = gap >= -prev.fontSize * 0.4 && gap <= prev.fontSize * 1.9;
+      const closeWordGap = gap >= -prev.fontSize * 0.35 && gap <= prev.fontSize * 0.85;
 
-      if (sameLine && similarSize && sameFont && closeHorizontally) {
+      if (sameLine && similarSize && sameStyle && closeWordGap) {
         const needsSpace =
           gap > prev.fontSize * 0.16 &&
           !prev.str.endsWith(" ") &&
@@ -413,7 +460,7 @@ export async function extractDetectedTextBlocks(
   return grouped.map((g, idx) => {
     const normX = Math.max(0, Math.min(0.98, g.x / vw));
     const normY = Math.max(0, Math.min(0.98, g.yTop / vh));
-    const normW = Math.max(0.02, Math.min(1 - normX, (g.width + 1) / vw));
+    const normW = Math.max(0.018, Math.min(1 - normX, (g.width + 1.5) / vw));
     const normH = Math.max(0.015, Math.min(1 - normY, g.height / vh));
     return {
       id: `p${pageNumber}_txt_${idx}`,
@@ -427,7 +474,6 @@ export async function extractDetectedTextBlocks(
       fontFamily: g.fontFamily,
       displayFont: g.displayFont,
       rawFontName: g.rawFontName,
-      pdfFontId: g.pdfFontId,
       bold: g.bold,
       italic: g.italic,
     };
