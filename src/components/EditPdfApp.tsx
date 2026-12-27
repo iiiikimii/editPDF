@@ -170,10 +170,10 @@ export function EditPdfApp() {
 
   const [toolDefaults, setToolDefaults] = useState({
     fontFamily: "Helvetica" as "Helvetica" | "Times-Roman" | "Courier",
-    displayFont: "Arial",
+    displayFont: "Asli File",
     fontSize: 12,
     color: "#0f172a",
-    fillColor: "#ffffff",
+    fillColor: "",
     opacity: 1,
     strokeWidth: 2,
     bold: false,
@@ -498,11 +498,11 @@ export function EditPdfApp() {
   const handleFontProfileDetected = useCallback((profile: DocumentFontProfile | null) => {
     setFontProfile(profile);
     if (profile) {
-      // Automatically match active Word Ribbon font defaults to the uploaded PDF's dominant font
+      // Keep original PDF font untouched by default ("Asli File") and sync size/fallback family
       setToolDefaults((prev) => ({
         ...prev,
         fontFamily: profile.dominantFamily,
-        displayFont: profile.dominantDisplayFont,
+        displayFont: "Asli File",
         fontSize: profile.dominantSize,
       }));
     }

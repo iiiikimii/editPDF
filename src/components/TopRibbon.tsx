@@ -228,7 +228,7 @@ export function TopRibbon(props: TopRibbonProps) {
   const extraFonts = (props.fontProfile?.detectedFonts ?? []).filter(
     (name) => !FONT_PRESETS.some((p) => p.id.toLowerCase() === name.toLowerCase())
   );
-  const activeDisplayFont = props.formatState.displayFont || "Arial";
+  const activeDisplayFont = props.formatState.displayFont || "Asli File";
 
   return (
     <header className="z-30 flex flex-col shadow-xs">
@@ -428,14 +428,22 @@ export function TopRibbon(props: TopRibbonProps) {
                     value={activeDisplayFont}
                     onChange={(e) => {
                       const nextDisplay = e.target.value;
-                      props.onFormatChange({
-                        displayFont: nextDisplay,
-                        fontFamily: resolvePdfFamilyFromDisplay(nextDisplay),
-                      });
+                      if (nextDisplay === "Asli File") {
+                        props.onFormatChange({
+                          displayFont: "Asli File",
+                          fontFamily: props.fontProfile?.dominantFamily ?? props.formatState.fontFamily,
+                        });
+                      } else {
+                        props.onFormatChange({
+                          displayFont: nextDisplay,
+                          fontFamily: resolvePdfFamilyFromDisplay(nextDisplay),
+                        });
+                      }
                     }}
                     title="Jenis Huruf (Font)"
                     className="h-7 w-36 rounded border border-slate-200 bg-slate-50 px-2 text-xs text-slate-800 outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
+                    <option value="Asli File">Asli File (Sesuai PDF)</option>
                     {FONT_PRESETS.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.label}
@@ -443,7 +451,7 @@ export function TopRibbon(props: TopRibbonProps) {
                     ))}
                     {extraFonts.map((f) => (
                       <option key={f} value={f}>
-                        {f} (Asli File)
+                        {f}
                       </option>
                     ))}
                   </select>
@@ -576,7 +584,7 @@ export function TopRibbon(props: TopRibbonProps) {
                   <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
                   <button
                     type="button"
-                    title="Toggle latar penutup di belakang teks"
+                    title="Opsional: tambahkan latar putih di belakang kotak teks (default: transparan)"
                     onClick={() =>
                       props.onFormatChange({
                         fillColor: props.formatState.fillColor ? "" : "#ffffff",
@@ -588,7 +596,7 @@ export function TopRibbon(props: TopRibbonProps) {
                         : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                     }`}
                   >
-                    Tutup Latar
+                    {props.formatState.fillColor ? "Latar: Putih" : "Latar: Transparan"}
                   </button>
                 </div>
                 <div className="flex items-center gap-1">

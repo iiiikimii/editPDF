@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Layers,
   Maximize2,
   MessageSquare,
   Replace,
@@ -231,7 +232,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [pageAnnotations]
   );
 
-  // Build a tight, single-line editable text box aligned precisely to the uploaded PDF line
+  /**
+   * Builds a transparent, single-line editable text box preserving the uploaded PDF's
+   * EXACT embedded font (`pdfFontId`) and exact sampled color.
+   * Crucially:
+   * - `fillColor` is "" (100% transparent!) so widening the text box NEVER drags a growing white rectangle!
+   * - `coverRect` is strictly locked to the original glyphs only (never expands when typing)
+   *   and can be toggled off anytime with 1 click.
+   */
   const buildAnnotationFromDetected = useCallback(
     (
       block: DetectedTextBlock,
@@ -244,11 +252,11 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       }
     ): CanvasAnnotation => {
       const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, block);
-      const x = Math.max(0, block.x - 0.002);
-      const y = Math.max(0, block.y - 0.001);
-      // Generous horizontal breathing room, tight single-line vertical height so it never spills downward
-      const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.04, 0.14));
-      const height = Math.max(block.height, 0.02);
+      const x = Math.max(0, block.x);
+      const y = Math.max(0, block.y);
+      const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.02, 0.08));
+      const height = Math.max(block.height, 0.018);
+
       return {
         id: makeAnnId(),
         page: props.currentPage,
@@ -258,6 +266,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         y,
         width,
         height,
+        // Fixed cover ONLY over the exact original characters (never grows when typing!)
         coverRect: {
           x: block.x,
           y: block.y,
@@ -267,14 +276,17 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         },
         text: override?.text ?? block.text,
         fontFamily: override?.fontFamily ?? block.fontFamily,
-        displayFont: override?.displayFont ?? block.displayFont,
+        // Keep exact original PDF embedded font unless explicitly overridden by user
+        displayFont: override?.displayFont ?? "Asli File",
+        pdfFontId: block.pdfFontId,
         fontSize: override?.fontSize ?? block.fontSize,
         bold: block.bold,
         italic: block.italic,
         underline: false,
         align: "left",
         color: override?.color ?? textColor,
-        fillColor: bgColor,
+        // Transparent text box — NEVER creates a growing white background!
+        fillColor: "",
         opacity: 1,
         strokeWidth: 1,
         points: [],
@@ -283,13 +295,12 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [props.currentPage]
   );
 
-  // Register "Sesuaikan Font Semua Isi Halaman" callback for the Word Ribbon
+  // Register "Terapkan ke Semua Teks" callback for the Word Ribbon
   useEffect(() => {
     if (!props.onRegisterApplyFontAll) return;
     props.onRegisterApplyFontAll(({ fontFamily, displayFont, fontSize, color }) => {
       let updatedCount = 0;
 
-      // 1. Update already-edited text boxes on this page
       for (const ann of pageAnnotations) {
         if (ann.kind === "text") {
           props.onUpdateAnnotation(ann.id, {
@@ -302,7 +313,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         }
       }
 
-      // 2. Convert remaining untouched original PDF text lines to the unified font
       const newAnns: CanvasAnnotation[] = [];
       for (const block of detectedBlocks) {
         if (editedSourceIds.has(block.id)) continue;
@@ -393,17 +403,17 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   const spawnNewTextAt = (pt: Point) => {
     const id = makeAnnId();
     const lineHeightNorm = Math.max(
-      0.024,
-      (props.toolDefaults.fontSize * BASE_PDF_SCALE * props.zoom * 1.35) /
+      0.022,
+      (props.toolDefaults.fontSize * BASE_PDF_SCALE * props.zoom * 1.25) /
         Math.max(1, canvasSize.height)
     );
     props.onAddAnnotation({
       id,
       page: props.currentPage,
       kind: "text",
-      x: Math.min(0.72, pt.x),
+      x: Math.min(0.74, pt.x),
       y: Math.min(0.92, pt.y),
-      width: 0.28,
+      width: 0.24,
       height: lineHeightNorm,
       text: "",
       fontFamily: props.toolDefaults.fontFamily,
@@ -414,6 +424,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       underline: props.toolDefaults.underline,
       align: props.toolDefaults.align,
       color: props.toolDefaults.color,
+      // Transparent by default! User can optionally enable white background if needed
       fillColor: props.toolDefaults.fillColor,
       opacity: 1,
       strokeWidth: 1,
@@ -559,7 +570,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       const dy = pt.y - drag.startNorm.y;
       props.onUpdateAnnotation(drag.id, {
         width: Math.max(0.03, Math.min(1 - drag.origRect.x, drag.origRect.width + dx)),
-        height: Math.max(0.018, Math.min(1 - drag.origRect.y, drag.origRect.height + dy)),
+        height: Math.max(0.016, Math.min(1 - drag.origRect.y, drag.origRect.height + dy)),
       });
     }
   };
@@ -606,7 +617,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const handleFitWidth = () => {
     const containerW = scrollContainerRef.current?.clientWidth ?? 900;
-    const targetZoom = Math.max(0.55, Math.min(2.0, (containerW - 48) / Math.max(300, basePageWidth)));
+    const targetZoom = Math.max(
+      0.55,
+      Math.min(2.0, (containerW - 48) / Math.max(300, basePageWidth))
+    );
     props.onZoomChange(Number(targetZoom.toFixed(2)));
   };
 
@@ -614,7 +628,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   const showDirectTextTargets = props.activeTool === "edit-pdf" || props.activeTool === "select";
 
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#f0f2f5] dark:bg-[#0f172a]">
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a]">
       {/* Word-style Floating Find & Replace Bar (Ctrl+F) */}
       {props.findOpen && (
         <div className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50/95 px-4 py-2 text-xs shadow-xs dark:border-blue-500/30 dark:bg-slate-900">
@@ -667,7 +681,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       {!rendering && detectedBlocks.length === 0 && !renderError && (
         <div className="flex items-center justify-center border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
           Halaman ini kosong atau berupa gambar/scan. Gunakan <strong>Tambah Teks</strong>,{" "}
-          <strong>Hapus Area</strong>, atau <strong>Tanda Tangan</strong> di toolbar atas untuk
+          <strong>Hapus Area</strong>, atau <strong>Koleksi TTD</strong> di toolbar atas untuk
           mengeditnya.
         </div>
       )}
@@ -692,7 +706,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
         {/* Crisp Paper Sheet */}
         <div
-          className="relative bg-white shadow-[0_4px_24px_rgba(15,23,42,0.14)] ring-1 ring-slate-300/80 dark:ring-slate-700"
+          className="relative bg-white shadow-[0_4px_24px_rgba(15,23,42,0.12)] ring-1 ring-slate-300/80 dark:ring-slate-700"
           style={{ width: canvasSize.width, height: canvasSize.height }}
         >
           <canvas
@@ -715,7 +729,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             </div>
           )}
 
-          {/* Original-Text Cover Layer */}
+          {/* Tight Fixed Cover Layer: ONLY masks the exact original word bounds (NEVER grows when typing!) */}
           <div className="pointer-events-none absolute inset-0">
             {pageAnnotations.map((ann) => {
               if (!ann.coverRect) return null;
@@ -723,10 +737,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                 <div
                   key={`${ann.id}_cover`}
                   style={{
-                    left: `${Math.max(0, ann.coverRect.x - 0.003) * 100}%`,
-                    top: `${Math.max(0, ann.coverRect.y - 0.002) * 100}%`,
-                    width: `${Math.min(1, ann.coverRect.width + 0.006) * 100}%`,
-                    height: `${Math.min(1, ann.coverRect.height + 0.004) * 100}%`,
+                    left: `${ann.coverRect.x * 100}%`,
+                    top: `${ann.coverRect.y * 100}%`,
+                    width: `${ann.coverRect.width * 100}%`,
+                    height: `${ann.coverRect.height * 100}%`,
                     backgroundColor: ann.coverRect.color || "#ffffff",
                   }}
                   className="absolute"
@@ -797,7 +811,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   : "cursor-crosshair"
             }`}
           >
-            {/* Clickable Existing Text Layer */}
+            {/* Clickable Existing Text Layer — calm subtle underline guide, highlights softly on hover */}
             {showDirectTextTargets &&
               detectedBlocks.map((block) => {
                 if (editedSourceIds.has(block.id)) return null;
@@ -806,7 +820,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   <button
                     key={block.id}
                     type="button"
-                    title={`Klik untuk mengedit (${block.displayFont ?? block.fontFamily} ${block.fontSize}pt)`}
+                    title="Klik untuk mengedit teks ini (mempertahankan font asli file)"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -818,12 +832,12 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       width: `${block.width * 100}%`,
                       height: `${block.height * 100}%`,
                     }}
-                    className={`absolute cursor-text rounded-[2px] border transition-colors ${
+                    className={`absolute cursor-text rounded-[2px] transition-colors ${
                       isSearchMatch
-                        ? "border-amber-500 bg-amber-300/40"
+                        ? "border border-amber-500 bg-amber-300/40"
                         : props.showGuides
-                          ? "border-dashed border-blue-400/45 bg-blue-500/[0.03] hover:border-solid hover:border-[#2b579a] hover:bg-blue-500/12"
-                          : "border-transparent bg-transparent hover:border-blue-400/80 hover:bg-blue-500/10"
+                          ? "border-b border-dashed border-blue-400/35 bg-transparent hover:border hover:border-solid hover:border-[#2b579a]/70 hover:bg-blue-500/[0.07]"
+                          : "bg-transparent hover:bg-blue-500/[0.08]"
                     }`}
                   />
                 );
@@ -837,7 +851,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                 left: `${ann.x * 100}%`,
                 top: `${ann.y * 100}%`,
                 width: `${Math.max(ann.width, 0.02) * 100}%`,
-                height: `${Math.max(ann.height, 0.018) * 100}%`,
+                height: `${Math.max(ann.height, 0.016) * 100}%`,
               };
 
               if (ann.kind === "highlight" || ann.kind === "whiteout" || ann.kind === "redact") {
@@ -852,16 +866,16 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     onPointerDown={(e) => startMove(e, ann)}
                     className={`absolute rounded-xs ${
                       isSelected
-                        ? "ring-2 ring-[#2b579a] ring-offset-1"
+                        ? "ring-1 ring-[#2b579a] ring-offset-1"
                         : ann.kind === "whiteout"
-                          ? "ring-1 ring-dashed ring-slate-300/70"
+                          ? "ring-1 ring-dashed ring-slate-300/60"
                           : ""
                     }`}
                   >
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -880,13 +894,13 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     }}
                     onPointerDown={(e) => startMove(e, ann)}
                     className={`absolute ${
-                      isSelected ? "ring-2 ring-[#2b579a] ring-offset-1" : ""
+                      isSelected ? "ring-1 ring-[#2b579a] ring-offset-1" : ""
                     }`}
                   >
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -896,13 +910,15 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               if (ann.kind === "text") {
                 const hasNewlines = ann.text.includes("\n");
                 const fontPx = ann.fontSize * props.zoom * BASE_PDF_SCALE;
-                const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont);
+                // Preserves the exact original PDF embedded font when displayFont === "Asli File"
+                const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont, ann.pdfFontId);
 
                 return (
                   <div
                     key={ann.id}
                     style={{
                       ...style,
+                      // 100% transparent unless user explicitly enables optional fillColor!
                       backgroundColor: ann.fillColor || "transparent",
                       opacity: ann.opacity,
                     }}
@@ -917,14 +933,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     }}
                     className={`group absolute rounded-[2px] ${
                       isSelected
-                        ? "z-20 ring-2 ring-[#2b579a] shadow-sm"
-                        : "z-10 hover:ring-1 hover:ring-blue-400"
+                        ? "z-20 ring-1 ring-[#2b579a]/80"
+                        : "z-10 hover:ring-1 hover:ring-blue-400/60"
                     }`}
                   >
                     {isSelected && (
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-t-md bg-[#2b579a] px-1.5 py-0.5 text-[10px] font-medium text-white shadow whitespace-nowrap"
+                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-md bg-[#2b579a]/95 px-1.5 py-0.5 text-[10px] font-medium text-white shadow whitespace-nowrap"
                       >
                         <span
                           onPointerDown={(e) => startMove(e, ann)}
@@ -932,7 +948,39 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                         >
                           Geser
                         </span>
-                        <span className="text-white/40">|</span>
+                        {ann.sourceBlockId && (
+                          <>
+                            <span className="text-white/35">|</span>
+                            <button
+                              type="button"
+                              title={
+                                ann.coverRect
+                                  ? "Hilangkan penutup teks asli (jadikan teks transparan saja)"
+                                  : "Tutup teks asli di belakangnya"
+                              }
+                              onClick={() => {
+                                if (ann.coverRect) {
+                                  props.onUpdateAnnotation(ann.id, { coverRect: undefined });
+                                } else {
+                                  props.onUpdateAnnotation(ann.id, {
+                                    coverRect: {
+                                      x: ann.x,
+                                      y: ann.y,
+                                      width: ann.width,
+                                      height: ann.height,
+                                      color: "#ffffff",
+                                    },
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded px-1 hover:bg-white/20"
+                            >
+                              <Layers className="h-2.5 w-2.5" />
+                              {ann.coverRect ? "Tutup: Ya" : "Tutup: Tidak"}
+                            </button>
+                          </>
+                        )}
+                        <span className="text-white/35">|</span>
                         <button
                           type="button"
                           title={
@@ -956,14 +1004,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       </div>
                     )}
 
-                    {/* Inline single-line editing NEVER expands downward; expands horizontally instead! */}
+                    {/* Pure transparent inline text input — expands horizontally without any white box! */}
                     {!hasNewlines ? (
                       <input
                         type="text"
                         autoFocus={focusId === ann.id}
                         onFocus={() => setFocusId(null)}
                         value={ann.text}
-                        placeholder="(Kosong = teks dihapus)"
+                        placeholder="Ketik teks..."
                         onChange={(e) => {
                           const val = e.target.value;
                           const measuredPx = measureInlineTextWidthPx(
@@ -974,7 +1022,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                             ann.italic
                           );
                           const neededNormW =
-                            (measuredPx + 18) / Math.max(1, canvasSize.width);
+                            (measuredPx + 14) / Math.max(1, canvasSize.width);
                           const maxAvailW = Math.max(ann.width, 1 - ann.x - 0.015);
                           const patch: Partial<CanvasAnnotation> = { text: val };
                           if (neededNormW > ann.width) {
@@ -983,7 +1031,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           props.onUpdateAnnotation(ann.id, patch);
                         }}
                         onKeyDown={(e) => {
-                          // Allow Shift+Enter if user explicitly wants a multi-line box
                           if (e.key === "Enter" && e.shiftKey) {
                             e.preventDefault();
                             props.onUpdateAnnotation(ann.id, {
@@ -1003,9 +1050,9 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           textDecoration: ann.underline ? "underline" : "none",
                           textAlign: ann.align ?? "left",
                           color: ann.color,
-                          lineHeight: 1.1,
+                          lineHeight: 1.08,
                         }}
-                        className="h-full w-full bg-transparent px-0.5 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
+                        className="h-full w-full bg-transparent px-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
                       />
                     ) : (
                       <textarea
@@ -1021,9 +1068,9 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           textDecoration: ann.underline ? "underline" : "none",
                           textAlign: ann.align ?? "left",
                           color: ann.color,
-                          lineHeight: 1.18,
+                          lineHeight: 1.15,
                         }}
-                        className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 outline-none"
+                        className="h-full w-full resize-none overflow-hidden bg-transparent px-0 outline-none"
                       />
                     )}
 
@@ -1031,7 +1078,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
                         title="Tarik untuk mengubah ukuran kotak"
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -1080,7 +1127,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     onPointerDown={(e) => startMove(e, ann)}
                     className={`absolute cursor-move ${
                       isSelected
-                        ? "ring-2 ring-[#2b579a] ring-offset-1"
+                        ? "ring-1 ring-[#2b579a] ring-offset-1"
                         : "hover:ring-1 hover:ring-blue-400"
                     }`}
                   >
@@ -1094,7 +1141,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
-                        className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
+                        className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
                       />
                     )}
                   </div>
@@ -1160,7 +1207,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         </div>
 
         <div className="hidden truncate px-3 text-slate-400 lg:block">
-          Edit teks tetap 1 baris (melebar ke kanan, tidak menutupi baris bawah) • Shift+Enter untuk baris baru
+          Teks editan transparan &amp; mengikuti font asli file • Enter untuk selesai
         </div>
 
         <div className="flex items-center gap-1.5">
