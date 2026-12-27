@@ -80,6 +80,136 @@ fn select_font_key(family: &str, bold: bool, italic: bool) -> (&'static str, &'s
     }
 }
 
+/// Standard Adobe Type1 AFM character widths (in 1/1000 em) for ASCII 32..=126.
+/// Gives ~0.1pt precision for line wrapping and true Rata Kanan-Kiri (Justify) word spacing.
+fn afm_char_width_1000(ch: char, family: &str, bold: bool) -> f32 {
+    let fam = family.to_lowercase();
+    if fam.contains("courier") || fam.contains("mono") || fam.contains("code") {
+        return 600.0;
+    }
+    let code = ch as u32;
+    if fam.contains("times") || fam.contains("serif") || fam.contains("georgia") {
+        // Times-Roman / Times-Bold AFM widths for ASCII 32..=126
+        const TIMES: [u16; 95] = [
+            250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278,
+            500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444,
+            921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+            556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500,
+            333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500,
+            500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+        ];
+        let base = if (32..=126).contains(&code) {
+            TIMES[(code - 32) as usize] as f32
+        } else {
+            500.0
+        };
+        return if bold { base * 1.04 } else { base };
+    }
+    // Helvetica / Arial AFM widths for ASCII 32..=126
+    const HELV: [u16; 95] = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+        556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+        1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+        667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+        333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+        556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+    ];
+    let base = if (32..=126).contains(&code) {
+        HELV[(code - 32) as usize] as f32
+    } else {
+        556.0
+    };
+    if bold { base * 1.03 } else { base }
+}
+
+fn measure_pdf_text_width_pt(text: &str, family: &str, font_size: f32, bold: bool) -> f32 {
+    let sum: f32 = text
+        .chars()
+        .map(|c| afm_char_width_1000(c, family, bold))
+        .sum();
+    sum * font_size / 1000.0
+}
+
+struct WrappedLine {
+    text: String,
+    is_first_line: bool,
+    is_last_line: bool,
+}
+
+fn wrap_paragraph_exact(
+    text: &str,
+    max_width_pt: f32,
+    first_line_indent_pt: f32,
+    family: &str,
+    font_size: f32,
+    bold: bool,
+) -> Vec<WrappedLine> {
+    let mut out = Vec::new();
+    let space_w = afm_char_width_1000(' ', family, bold) * font_size / 1000.0;
+
+    for raw_para in text.split('\n') {
+        let trimmed = raw_para.trim();
+        if trimmed.is_empty() {
+            out.push(WrappedLine {
+                text: String::new(),
+                is_first_line: true,
+                is_last_line: true,
+            });
+            continue;
+        }
+
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut current = String::new();
+        let mut current_w = 0.0_f32;
+        let mut is_first = true;
+        let mut para_lines: Vec<(String, bool)> = Vec::new();
+
+        for word in words {
+            let w_pt = measure_pdf_text_width_pt(word, family, font_size, bold);
+            let avail = if is_first {
+                (max_width_pt - first_line_indent_pt).max(40.0)
+            } else {
+                max_width_pt.max(40.0)
+            };
+
+            if current.is_empty() {
+                current.push_str(word);
+                current_w = w_pt;
+            } else if current_w + space_w + w_pt <= avail + 0.5 {
+                current.push(' ');
+                current.push_str(word);
+                current_w += space_w + w_pt;
+            } else {
+                para_lines.push((current, is_first));
+                is_first = false;
+                current = word.to_string();
+                current_w = w_pt;
+            }
+        }
+        if !current.is_empty() {
+            para_lines.push((current, is_first));
+        }
+
+        let total = para_lines.len();
+        for (i, (line_txt, first_flag)) in para_lines.into_iter().enumerate() {
+            out.push(WrappedLine {
+                text: line_txt,
+                is_first_line: first_flag,
+                is_last_line: i + 1 == total,
+            });
+        }
+    }
+
+    if out.is_empty() {
+        out.push(WrappedLine {
+            text: String::new(),
+            is_first_line: true,
+            is_last_line: true,
+        });
+    }
+    out
+}
+
 fn approx_char_width(family: &str, font_size: f32, bold: bool) -> f32 {
     let base = if family.to_lowercase().contains("courier") || family.to_lowercase().contains("mono")
     {
@@ -502,10 +632,10 @@ pub fn apply_annotations_bytes(
                         select_font_key(&ann.font_family, ann.bold, ann.italic);
                     add_standard_font(&mut doc, font_dict_id, font_key, base_font);
 
-                    // Erase ONLY the exact original PDF text bounding box (tight 0.6pt margin to clear antialiasing without touching adjacent lines)
-                    if let Some(cover) = &ann.cover_rect {
+                    // Erase tight per-line original PDF text bounding boxes first
+                    let pad = 0.6_f32;
+                    let mut draw_cover = |cover: &crate::types::CoverRect| {
                         let (cr, cg, cb) = parse_hex_color(&cover.color);
-                        let pad = 0.6_f32;
                         let cx = (cover.x.clamp(0.0, 1.0) * page_w - pad).max(0.0);
                         let cw = (cover.width.clamp(0.0, 1.0) * page_w + pad * 2.0).max(1.0);
                         let ch = (cover.height.clamp(0.0, 1.0) * page_h + pad * 2.0).max(1.0);
@@ -514,6 +644,14 @@ pub fn apply_annotations_bytes(
                         ops.push_str(&format!(
                             "q {cr:.3} {cg:.3} {cb:.3} rg {cx:.2} {cy_bot:.2} {cw:.2} {ch:.2} re f Q\n"
                         ));
+                    };
+
+                    if !ann.cover_rects.is_empty() {
+                        for cr in &ann.cover_rects {
+                            draw_cover(cr);
+                        }
+                    } else if let Some(cover) = &ann.cover_rect {
+                        draw_cover(cover);
                     }
 
                     // Optional explicit fill color (only drawn if the user turned on Latar Putih)
@@ -527,34 +665,80 @@ pub fn apply_annotations_bytes(
                     if !ann.text.is_empty() {
                         let (tr, tg, tb) = parse_hex_color(&ann.color);
                         let font_size = ann.font_size.clamp(6.0, 96.0);
-                        let leading = font_size * 1.18;
-
-                        // NEVER force unwanted word-wrap on single-line edited text!
-                        // Only split into multiple lines if the user explicitly typed '\n'.
-                        let lines: Vec<String> = if ann.text.contains('\n') {
-                            ann.text.split('\n').map(|s| s.to_string()).collect()
+                        let lh_ratio = if ann.line_height > 0.8 && ann.line_height < 3.0 {
+                            ann.line_height
                         } else {
-                            vec![ann.text.clone()]
+                            1.28
+                        };
+                        let leading = font_size * lh_ratio;
+                        let indent_pt = (ann.first_line_indent.max(0.0) * page_w).min(w_pt * 0.45);
+
+                        let wrapped_lines: Vec<WrappedLine> = if ann.is_paragraph {
+                            wrap_paragraph_exact(
+                                &ann.text,
+                                w_pt,
+                                indent_pt,
+                                &ann.font_family,
+                                font_size,
+                                ann.bold,
+                            )
+                        } else if ann.text.contains('\n') {
+                            let parts: Vec<&str> = ann.text.split('\n').collect();
+                            let len = parts.len();
+                            parts
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, s)| WrappedLine {
+                                    text: s.to_string(),
+                                    is_first_line: idx == 0,
+                                    is_last_line: idx + 1 == len,
+                                })
+                                .collect()
+                        } else {
+                            vec![WrappedLine {
+                                text: ann.text.clone(),
+                                is_first_line: true,
+                                is_last_line: true,
+                            }]
                         };
 
-                        // Align baseline precisely to match PDF.js & browser rendering
-                        let first_baseline_y = (page_h - y_top_pt - font_size * 0.86).max(4.0);
-                        for (i, line) in lines.iter().enumerate() {
+                        let first_baseline_y = (page_h - y_top_pt - font_size * 0.88).max(4.0);
+                        for (i, line) in wrapped_lines.iter().enumerate() {
                             let line_y = (first_baseline_y - (i as f32) * leading).max(2.0);
-                            let approx_w = line.chars().count() as f32
-                                * approx_char_width(&ann.font_family, font_size, ann.bold);
-                            let line_x = match ann.align.as_str() {
-                                "center" => x_pt + ((w_pt - approx_w).max(0.0) * 0.5),
-                                "right" => x_pt + (w_pt - approx_w).max(0.0),
-                                _ => x_pt,
+                            let line_indent = if line.is_first_line { indent_pt } else { 0.0 };
+                            let avail_w = (w_pt - line_indent).max(20.0);
+                            let exact_w = measure_pdf_text_width_pt(
+                                &line.text,
+                                &ann.font_family,
+                                font_size,
+                                ann.bold,
+                            );
+
+                            let (line_x, word_spacing) = match ann.align.as_str() {
+                                "justify" => {
+                                    let spaces = line.text.matches(' ').count();
+                                    if !line.is_last_line && spaces > 0 && exact_w < avail_w {
+                                        let extra = ((avail_w - exact_w) / spaces as f32)
+                                            .clamp(0.0, font_size * 1.4);
+                                        (x_pt + line_indent, extra)
+                                    } else {
+                                        (x_pt + line_indent, 0.0)
+                                    }
+                                }
+                                "center" => (x_pt + ((w_pt - exact_w).max(0.0) * 0.5), 0.0),
+                                "right" => (x_pt + (w_pt - exact_w).max(0.0), 0.0),
+                                _ => (x_pt + line_indent, 0.0),
                             };
-                            let escaped = pdf_escape_winansi(line);
+
+                            let escaped = pdf_escape_winansi(&line.text);
                             ops.push_str(&format!(
-                                "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {tr:.3} {tg:.3} {tb:.3} rg 1 0 0 1 {line_x:.2} {line_y:.2} Tm ({escaped}) Tj ET Q\n"
+                                "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {word_spacing:.3} Tw {tr:.3} {tg:.3} {tb:.3} rg 1 0 0 1 {line_x:.2} {line_y:.2} Tm ({escaped}) Tj 0 Tw ET Q\n"
                             ));
-                            if ann.underline && !line.trim().is_empty() {
+
+                            if ann.underline && !line.text.trim().is_empty() {
                                 let ul_y = (line_y - font_size * 0.14).max(1.0);
-                                let ul_w = approx_w;
+                                let spaces = line.text.matches(' ').count() as f32;
+                                let ul_w = exact_w + spaces * word_spacing;
                                 let ul_thick = (font_size * 0.065).max(0.6);
                                 ops.push_str(&format!(
                                     "q /{gs_key} gs {tr:.3} {tg:.3} {tb:.3} RG {ul_thick:.2} w {line_x:.2} {ul_y:.2} m {:.2} {ul_y:.2} l S Q\n",

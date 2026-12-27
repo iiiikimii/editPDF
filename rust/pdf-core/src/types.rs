@@ -75,6 +75,9 @@ pub struct CanvasAnnotation {
     /// Original PDF text bounding box to erase even if the edited text box is moved/resized
     #[serde(default)]
     pub cover_rect: Option<CoverRect>,
+    /// Multiple tight per-line cover rects for multi-line reflowed paragraphs
+    #[serde(default)]
+    pub cover_rects: Vec<CoverRect>,
     #[serde(default)]
     pub text: String,
     /// "Helvetica" | "Times-Roman" | "Courier"
@@ -88,9 +91,18 @@ pub struct CanvasAnnotation {
     pub italic: bool,
     #[serde(default)]
     pub underline: bool,
-    /// "left" | "center" | "right"
+    /// "left" | "center" | "right" | "justify"
     #[serde(default = "default_align")]
     pub align: String,
+    /// First-line paragraph indent in normalized page width (0..1)
+    #[serde(default)]
+    pub first_line_indent: f32,
+    /// Line height multiplier (e.g. 1.35) matching original PDF baseline spacing
+    #[serde(default = "default_line_height_ann")]
+    pub line_height: f32,
+    /// True when editing a multi-line reflowing paragraph (enables word-wrap + justify)
+    #[serde(default)]
+    pub is_paragraph: bool,
     /// Hex color e.g. "#111827"
     #[serde(default = "default_color")]
     pub color: String,
@@ -131,6 +143,10 @@ fn default_opacity() -> f32 {
 
 fn default_stroke_width() -> f32 {
     2.0
+}
+
+fn default_line_height_ann() -> f32 {
+    1.28
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
