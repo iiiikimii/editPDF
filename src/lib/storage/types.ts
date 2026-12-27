@@ -1,9 +1,14 @@
-import type { DocumentRecord, FolderItem, StorageStats } from "@/types/editor";
+import type {
+  DocumentRecord,
+  FolderItem,
+  SavedSignature,
+  StorageStats,
+} from "@/types/editor";
 
 /**
  * StorageProvider decouples workspace persistence from the UI.
  * Default implementation uses browser IndexedDB (Local-First, $0 cost, SSD-safe debouncing).
- * Can be swapped or paired with a CloudStorageProvider (Vercel Blob + Neon Postgres) later.
+ * Saved signatures live in their own store separate from documents and folders.
  */
 export interface StorageProvider {
   listFolders(): Promise<FolderItem[]>;
@@ -14,6 +19,10 @@ export interface StorageProvider {
   getDocument(docId: string): Promise<DocumentRecord | null>;
   saveDocument(doc: DocumentRecord): Promise<void>;
   deleteDocument(docId: string): Promise<void>;
+
+  listSignatures(): Promise<SavedSignature[]>;
+  saveSignature(sig: SavedSignature): Promise<void>;
+  deleteSignature(sigId: string): Promise<void>;
 
   getStats(): Promise<StorageStats>;
   exportWorkspaceJson(): Promise<string>;

@@ -1,10 +1,16 @@
-import type { DocumentRecord, FolderItem, StorageStats } from "@/types/editor";
+import type {
+  DocumentRecord,
+  FolderItem,
+  SavedSignature,
+  StorageStats,
+} from "@/types/editor";
 import type { StorageProvider } from "./types";
 
 const DB_NAME = "editpdf-workspace-v1";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_FOLDERS = "folders";
 const STORE_DOCS = "documents";
+const STORE_SIGNATURES = "signatures";
 
 interface StoredDocRow extends Omit<DocumentRecord, "pdfBytes"> {
   pdfBytes: ArrayBuffer;
@@ -21,6 +27,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_DOCS)) {
         const store = db.createObjectStore(STORE_DOCS, { keyPath: "id" });
         store.createIndex("folderId", "folderId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_SIGNATURES)) {
+        db.createObjectStore(STORE_SIGNATURES, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -182,6 +191,41 @@ class LocalIndexedDbProvider implements StorageProvider {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_DOCS, "readwrite");
       tx.objectStore(STORE_DOCS).delete(docId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /* ---------------- Dedicated Saved Signatures Store (Separate from Docs) ---------------- */
+
+  async listSignatures(): Promise<SavedSignature[]> {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SIGNATURES, "readonly");
+      const req = tx.objectStore(STORE_SIGNATURES).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as SavedSignature[]).sort((a, b) => b.createdAt - a.createdAt);
+        resolve(rows);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async saveSignature(sig: SavedSignature): Promise<void> {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SIGNATURES, "readwrite");
+      tx.objectStore(STORE_SIGNATURES).put(sig);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async deleteSignature(sigId: string): Promise<void> {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SIGNATURES, "readwrite");
+      tx.objectStore(STORE_SIGNATURES).delete(sigId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

@@ -57,6 +57,8 @@ export interface CanvasAnnotation {
   coverRect?: CoverRect;
   text: string;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  /** Optional display font stack matching the uploaded PDF's original font or chosen Word font */
+  displayFont?: string;
   fontSize: number;
   bold: boolean;
   italic: boolean;
@@ -139,8 +141,29 @@ export interface DetectedTextBlock {
   height: number;
   fontSize: number;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  /** Raw font name / CSS family detected from the uploaded PDF */
+  displayFont?: string;
+  rawFontName?: string;
   bold: boolean;
   italic: boolean;
+}
+
+export interface DocumentFontProfile {
+  dominantFamily: "Helvetica" | "Times-Roman" | "Courier";
+  dominantDisplayFont: string;
+  dominantSize: number;
+  detectedFonts: string[];
+}
+
+export interface SavedSignature {
+  id: string;
+  name: string;
+  source: "upload" | "draw" | "type";
+  dataUrl: string;
+  jpegBytes: number[];
+  widthPx: number;
+  heightPx: number;
+  createdAt: number;
 }
 
 export type EditorMode = "pdf" | "document";
