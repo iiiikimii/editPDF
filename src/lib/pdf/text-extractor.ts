@@ -1,4 +1,92 @@
-import type { DetectedTextBlock } from "@/types/editor";
+import type { DetectedTextBlock, DocumentFontProfile } from "@/types/editor";
+
+export interface FontPreset {
+  id: string;
+  label: string;
+  pdfFamily: "Helvetica" | "Times-Roman" | "Courier";
+  cssStack: string;
+}
+
+export const FONT_PRESETS: FontPreset[] = [
+  {
+    id: "Arial",
+    label: "Arial / Sans-Serif",
+    pdfFamily: "Helvetica",
+    cssStack: 'Arial, Helvetica, "Helvetica Neue", sans-serif',
+  },
+  {
+    id: "Calibri",
+    label: "Calibri",
+    pdfFamily: "Helvetica",
+    cssStack: 'Calibri, "Segoe UI", Arial, sans-serif',
+  },
+  {
+    id: "Times New Roman",
+    label: "Times New Roman",
+    pdfFamily: "Times-Roman",
+    cssStack: '"Times New Roman", Times, Georgia, serif',
+  },
+  {
+    id: "Georgia",
+    label: "Georgia / Cambria",
+    pdfFamily: "Times-Roman",
+    cssStack: 'Georgia, Cambria, "Times New Roman", serif',
+  },
+  {
+    id: "Verdana",
+    label: "Verdana / Tahoma",
+    pdfFamily: "Helvetica",
+    cssStack: 'Verdana, Tahoma, Geneva, sans-serif',
+  },
+  {
+    id: "Courier New",
+    label: "Courier New (Mono)",
+    pdfFamily: "Courier",
+    cssStack: '"Courier New", Consolas, ui-monospace, monospace',
+  },
+];
+
+export function resolveCssFontStack(
+  pdfFamily: "Helvetica" | "Times-Roman" | "Courier",
+  displayFont?: string
+): string {
+  if (displayFont) {
+    const preset = FONT_PRESETS.find((f) => f.id.toLowerCase() === displayFont.toLowerCase());
+    if (preset) return preset.cssStack;
+    // Use the exact uploaded PDF font name first, falling back to the matching PDF core stack
+    const baseStack =
+      pdfFamily === "Times-Roman"
+        ? '"Times New Roman", Georgia, serif'
+        : pdfFamily === "Courier"
+          ? '"Courier New", ui-monospace, monospace'
+          : 'Arial, Helvetica, sans-serif';
+    return `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
+  }
+  if (pdfFamily === "Times-Roman") return '"Times New Roman", Georgia, serif';
+  if (pdfFamily === "Courier") return '"Courier New", ui-monospace, monospace';
+  return 'Arial, Helvetica, "Helvetica Neue", sans-serif';
+}
+
+export function resolvePdfFamilyFromDisplay(
+  displayFont: string
+): "Helvetica" | "Times-Roman" | "Courier" {
+  const preset = FONT_PRESETS.find((f) => f.id.toLowerCase() === displayFont.toLowerCase());
+  if (preset) return preset.pdfFamily;
+  const lower = displayFont.toLowerCase();
+  if (
+    lower.includes("times") ||
+    lower.includes("georgia") ||
+    lower.includes("cambria") ||
+    lower.includes("garamond") ||
+    (lower.includes("serif") && !lower.includes("sans"))
+  ) {
+    return "Times-Roman";
+  }
+  if (lower.includes("courier") || lower.includes("mono") || lower.includes("consolas")) {
+    return "Courier";
+  }
+  return "Helvetica";
+}
 
 interface RawSpan {
   str: string;
@@ -8,6 +96,8 @@ interface RawSpan {
   height: number;
   fontSize: number;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  displayFont: string;
+  rawFontName: string;
   bold: boolean;
   italic: boolean;
 }
@@ -15,27 +105,61 @@ interface RawSpan {
 function classifyFont(
   fontName: string,
   styleFamily?: string
-): { fontFamily: "Helvetica" | "Times-Roman" | "Courier"; bold: boolean; italic: boolean } {
-  const combined = `${fontName} ${styleFamily ?? ""}`.toLowerCase();
+): {
+  fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+  displayFont: string;
+  rawFontName: string;
+  bold: boolean;
+  italic: boolean;
+} {
+  const cleanedRaw = (fontName || "").replace(/^[A-Z]{6}\+/, "").trim();
+  const combined = `${cleanedRaw} ${styleFamily ?? ""}`.toLowerCase();
+
   let fontFamily: "Helvetica" | "Times-Roman" | "Courier" = "Helvetica";
-  if (
-    combined.includes("times") ||
-    (combined.includes("serif") && !combined.includes("sans")) ||
+  let displayFont = "Arial";
+
+  if (combined.includes("calibri")) {
+    fontFamily = "Helvetica";
+    displayFont = "Calibri";
+  } else if (combined.includes("verdana") || combined.includes("tahoma")) {
+    fontFamily = "Helvetica";
+    displayFont = "Verdana";
+  } else if (
     combined.includes("georgia") ||
+    combined.includes("cambria") ||
+    combined.includes("palatino") ||
     combined.includes("garamond")
   ) {
     fontFamily = "Times-Roman";
+    displayFont = "Georgia";
+  } else if (
+    combined.includes("times") ||
+    (combined.includes("serif") && !combined.includes("sans"))
+  ) {
+    fontFamily = "Times-Roman";
+    displayFont = "Times New Roman";
   } else if (
     combined.includes("courier") ||
     combined.includes("mono") ||
-    combined.includes("consolas")
+    combined.includes("consolas") ||
+    combined.includes("menlo")
   ) {
     fontFamily = "Courier";
+    displayFont = "Courier New";
+  } else {
+    fontFamily = "Helvetica";
+    displayFont = "Arial";
   }
 
-  const bold = /bold|black|heavy|demi|semibold|\b700\b|\b800\b/i.test(combined);
-  const italic = /italic|oblique/i.test(combined);
-  return { fontFamily, bold, italic };
+  const bold = /bold|black|heavy|demi|semibold|\b700\b|\b800\b|-bd\b/i.test(combined);
+  const italic = /italic|oblique|-it\b/i.test(combined);
+  return {
+    fontFamily,
+    displayFont,
+    rawFontName: cleanedRaw || displayFont,
+    bold,
+    italic,
+  };
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -44,6 +168,75 @@ function rgbToHex(r: number, g: number, b: number): string {
       .toString(16)
       .padStart(2, "0");
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+let measureCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Measures rendered single-line text pixel width accurately so inline PDF text
+ * boxes expand horizontally when typing instead of wrapping downward over lines below.
+ */
+export function measureInlineTextWidthPx(
+  text: string,
+  fontSizePx: number,
+  cssFont: string,
+  bold: boolean,
+  italic: boolean
+): number {
+  if (typeof document === "undefined") return text.length * fontSizePx * 0.56;
+  if (!measureCanvas) measureCanvas = document.createElement("canvas");
+  const ctx = measureCanvas.getContext("2d");
+  if (!ctx) return text.length * fontSizePx * 0.56;
+  ctx.font = `${italic ? "italic " : ""}${bold ? "700 " : "400 "}${fontSizePx}px ${cssFont}`;
+  return ctx.measureText(text).width;
+}
+
+/**
+ * Analyzes all extracted text lines of an uploaded PDF page to determine
+ * the document's dominant font family & size so edits automatically match the file.
+ */
+export function analyzeDocumentFontProfile(
+  blocks: DetectedTextBlock[]
+): DocumentFontProfile | null {
+  if (blocks.length === 0) return null;
+
+  const displayWeights = new Map<string, number>();
+  const sizeWeights = new Map<number, number>();
+  const detectedSet = new Set<string>();
+
+  for (const b of blocks) {
+    const weight = Math.max(1, b.text.trim().length);
+    const disp = b.displayFont || (b.fontFamily === "Times-Roman" ? "Times New Roman" : b.fontFamily === "Courier" ? "Courier New" : "Arial");
+    displayWeights.set(disp, (displayWeights.get(disp) ?? 0) + weight);
+    const roundedSize = Math.round(b.fontSize);
+    sizeWeights.set(roundedSize, (sizeWeights.get(roundedSize) ?? 0) + weight);
+    detectedSet.add(disp);
+  }
+
+  let dominantDisplayFont = "Arial";
+  let maxDispWeight = -1;
+  for (const [disp, w] of displayWeights.entries()) {
+    if (w > maxDispWeight) {
+      maxDispWeight = w;
+      dominantDisplayFont = disp;
+    }
+  }
+
+  let dominantSize = 12;
+  let maxSizeWeight = -1;
+  for (const [sz, w] of sizeWeights.entries()) {
+    if (w > maxSizeWeight) {
+      maxSizeWeight = w;
+      dominantSize = sz;
+    }
+  }
+
+  return {
+    dominantFamily: resolvePdfFamilyFromDisplay(dominantDisplayFont),
+    dominantDisplayFont,
+    dominantSize,
+    detectedFonts: Array.from(detectedSet),
+  };
 }
 
 /**
@@ -76,7 +269,6 @@ export function sampleBlockColorsFromCanvas(
       return [data[i], data[i + 1], data[i + 2]];
     };
 
-    // Sample perimeter pixels to determine background color cleanly
     const borderSamples: Array<[number, number, number]> = [];
     const stepX = Math.max(1, Math.floor(pw / 8));
     for (let lx = 0; lx < pw; lx += stepX) {
@@ -94,7 +286,6 @@ export function sampleBlockColorsFromCanvas(
     const bgG = sortedG[mid] ?? 255;
     const bgB = sortedB[mid] ?? 255;
 
-    // Sample interior to find the strongest contrasting ink pixel (actual text color)
     let bestDist = 0;
     let fgR = bgR > 128 ? 15 : 255;
     let fgG = bgG > 128 ? 23 : 255;
@@ -151,11 +342,11 @@ export async function extractDetectedTextBlocks(
     const tx = pdfjs.Util.transform(viewport.transform, item.transform) as number[];
     const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
     const width = Math.max(fontHeight * 0.35, (item.width || 0) * viewport.scale);
-    const height = fontHeight * 1.22;
+    const height = fontHeight * 1.16;
     const x = tx[4];
-    const yTop = tx[5] - fontHeight * 0.9;
+    const yTop = tx[5] - fontHeight * 0.88;
 
-    const { fontFamily, bold, italic } = classifyFont(
+    const { fontFamily, displayFont, rawFontName, bold, italic } = classifyFont(
       item.fontName ?? "",
       styles[item.fontName]?.fontFamily
     );
@@ -168,6 +359,8 @@ export async function extractDetectedTextBlocks(
       height,
       fontSize: Math.round(fontHeight * 10) / 10,
       fontFamily,
+      displayFont,
+      rawFontName,
       bold,
       italic,
     });
@@ -175,14 +368,12 @@ export async function extractDetectedTextBlocks(
 
   if (spans.length === 0) return [];
 
-  // Sort top-to-bottom, then left-to-right
   spans.sort((a, b) => {
     const dy = a.yTop - b.yTop;
     if (Math.abs(dy) > Math.min(a.fontSize, b.fontSize) * 0.45) return dy;
     return a.x - b.x;
   });
 
-  // Group adjacent spans on the same baseline into natural editable lines
   const grouped: RawSpan[] = [];
   for (const span of spans) {
     const prev = grouped[grouped.length - 1];
@@ -217,7 +408,7 @@ export async function extractDetectedTextBlocks(
     const normX = Math.max(0, Math.min(0.98, g.x / vw));
     const normY = Math.max(0, Math.min(0.98, g.yTop / vh));
     const normW = Math.max(0.03, Math.min(1 - normX, (g.width + 6) / vw));
-    const normH = Math.max(0.018, Math.min(1 - normY, (g.height + 2) / vh));
+    const normH = Math.max(0.016, Math.min(1 - normY, (g.height + 1) / vh));
     return {
       id: `p${pageNumber}_txt_${idx}`,
       page: pageNumber,
@@ -228,6 +419,8 @@ export async function extractDetectedTextBlocks(
       height: normH,
       fontSize: Math.max(8, Math.min(72, Math.round(g.fontSize))),
       fontFamily: g.fontFamily,
+      displayFont: g.displayFont,
+      rawFontName: g.rawFontName,
       bold: g.bold,
       italic: g.italic,
     };
