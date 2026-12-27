@@ -391,13 +391,13 @@ pub fn apply_annotations_bytes(
                         select_font_key(&ann.font_family, ann.bold, ann.italic);
                     add_standard_font(&mut doc, font_dict_id, font_key, base_font);
 
-                    // Erase original PDF text location first (persists even if edited text is moved)
+                    // Erase ONLY the exact original PDF text bounding box (tight 0.4pt margin so adjacent lines/borders stay untouched)
                     if let Some(cover) = &ann.cover_rect {
                         let (cr, cg, cb) = parse_hex_color(&cover.color);
-                        let pad = 2.0_f32;
+                        let pad = 0.4_f32;
                         let cx = (cover.x.clamp(0.0, 1.0) * page_w - pad).max(0.0);
-                        let cw = (cover.width.clamp(0.0, 1.0) * page_w + pad * 2.0).max(2.0);
-                        let ch = (cover.height.clamp(0.0, 1.0) * page_h + pad * 2.0).max(2.0);
+                        let cw = (cover.width.clamp(0.0, 1.0) * page_w + pad * 2.0).max(1.0);
+                        let ch = (cover.height.clamp(0.0, 1.0) * page_h + pad * 2.0).max(1.0);
                         let cy_top = cover.y.clamp(0.0, 1.0) * page_h;
                         let cy_bot = (page_h - cy_top - ch + pad).max(0.0);
                         ops.push_str(&format!(
