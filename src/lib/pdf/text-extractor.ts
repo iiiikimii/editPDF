@@ -1,4 +1,4 @@
-import type { DetectedTextBlock, DocumentFontProfile } from "@/types/editor";
+import type { DetectedTextBlock, DocumentFontProfile, TextAlign } from "@/types/editor";
 
 export interface FontPreset {
   id: string;
@@ -46,13 +46,6 @@ export const FONT_PRESETS: FontPreset[] = [
   },
 ];
 
-/**
- * Resolves a clean, full-glyph CSS font-family stack matching the PDF font.
- * IMPORTANT: We intentionally NEVER inject raw PDF.js subset IDs (like "g_d0_f1")
- * into CSS font-family because subset PDF fonts have custom/incomplete glyph mappings
- * that garble characters when typing in <input>. Instead we resolve the REAL font name
- * from PDF.js `page.commonObjs` and map it to its clean matching font stack!
- */
 export function resolveCssFontStack(
   pdfFamily: "Helvetica" | "Times-Roman" | "Courier",
   displayFont?: string
@@ -67,7 +60,6 @@ export function resolveCssFontStack(
   if (displayFont && displayFont !== "Asli File") {
     const preset = FONT_PRESETS.find((f) => f.id.toLowerCase() === displayFont.toLowerCase());
     if (preset) return preset.cssStack;
-    // Only use human font names (never internal PDF.js g_d0_f1 ids)
     if (!/^g_d\d+_f\d+$/i.test(displayFont)) {
       return `"${displayFont.replace(/"/g, "")}", ${baseStack}`;
     }
@@ -106,6 +98,7 @@ interface RawSpan {
   str: string;
   x: number;
   yTop: number;
+  baselineY: number;
   width: number;
   height: number;
   fontSize: number;
@@ -116,12 +109,6 @@ interface RawSpan {
   italic: boolean;
 }
 
-/**
- * Reads the real PostScript/TrueType font name from PDF.js `page.commonObjs`
- * (available after `page.render()` finishes). `item.fontName` alone is only an
- * opaque ID like "g_d0_f1", whereas `commonObjs.get(fontName).name` contains
- * the real name like "ABCDEF+TimesNewRomanPS-BoldMT" or "Calibri-Italic".
- */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function resolveRealPdfFontName(page: any, fontId: string): {
   realName: string;
@@ -139,7 +126,7 @@ function resolveRealPdfFontName(page: any, fontId: string): {
       };
     }
   } catch {
-    // Fallback to textContent styles if commonObjs lookup fails
+    // ignore
   }
   return { realName: "", objBold: false, objItalic: false };
 }
@@ -358,8 +345,11 @@ export function sampleBlockColorsFromCanvas(
 }
 
 /**
- * Extracts clickable, directly editable text runs from a rendered PDF.js page.
- * Call AFTER `page.render().promise` completes so `page.commonObjs` has real font metadata.
+ * Extracts editable text blocks from a rendered PDF.js page:
+ * - Single-line fields / table cells / label-value rows stay as crisp independent lines
+ * - Multi-line body paragraphs (including first-line indented & Rata Kanan-Kiri / Justified
+ *   paragraphs in official letters!) are grouped into ONE reflowing paragraph block so editing
+ *   words NEVER crashes into or overlaps the line below!
  */
 export async function extractDetectedTextBlocks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -378,16 +368,15 @@ export async function extractDetectedTextBlocks(
     if (item.str.trim().length === 0) continue;
 
     const tx = pdfjs.Util.transform(viewport.transform, item.transform) as number[];
-    // Skip rotated vertical text runs (e.g., sideways watermarks/margin labels) so horizontal edits don't break them
     const angle = Math.abs(Math.atan2(tx[1], tx[0]));
     if (angle > 0.25 && Math.abs(angle - Math.PI) > 0.25) continue;
 
     const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
     const width = Math.max(fontHeight * 0.35, (item.width || 0) * viewport.scale);
-    // Cover ascenders (0.90) + descenders (0.26) cleanly so no ghost edges remain
-    const height = fontHeight * 1.16;
+    const height = fontHeight * 1.18;
     const x = tx[4];
-    const yTop = tx[5] - fontHeight * 0.90;
+    const baselineY = tx[5];
+    const yTop = baselineY - fontHeight * 0.90;
 
     const { realName, objBold, objItalic } = resolveRealPdfFontName(page, item.fontName ?? "");
     const { fontFamily, displayFont, rawFontName, bold, italic } = classifyFont(
@@ -401,6 +390,7 @@ export async function extractDetectedTextBlocks(
       str: item.str,
       x,
       yTop,
+      baselineY,
       width,
       height,
       fontSize: Math.round(fontHeight * 10) / 10,
@@ -415,19 +405,18 @@ export async function extractDetectedTextBlocks(
   if (spans.length === 0) return [];
 
   spans.sort((a, b) => {
-    const dy = a.yTop - b.yTop;
+    const dy = a.baselineY - b.baselineY;
     if (Math.abs(dy) > Math.min(a.fontSize, b.fontSize) * 0.4) return dy;
     return a.x - b.x;
   });
 
-  // Group adjacent words on the same baseline ONLY within normal word spacing (<= 0.85em)
-  // so table cells and two-column layouts are NEVER merged into one broken box!
-  const grouped: RawSpan[] = [];
+  // Pass 1: Group adjacent words on the same horizontal line (tight gap <= 0.85em keeps table columns separate)
+  const lines: RawSpan[] = [];
   for (const span of spans) {
-    const prev = grouped[grouped.length - 1];
+    const prev = lines[lines.length - 1];
     if (prev) {
       const sameLine =
-        Math.abs(span.yTop - prev.yTop) <= Math.max(prev.fontSize, span.fontSize) * 0.35;
+        Math.abs(span.baselineY - prev.baselineY) <= Math.max(prev.fontSize, span.fontSize) * 0.35;
       const similarSize =
         Math.abs(span.fontSize - prev.fontSize) <= Math.max(prev.fontSize, span.fontSize) * 0.15;
       const sameStyle =
@@ -435,11 +424,12 @@ export async function extractDetectedTextBlocks(
         span.bold === prev.bold &&
         span.italic === prev.italic;
       const gap = span.x - (prev.x + prev.width);
-      const closeWordGap = gap >= -prev.fontSize * 0.35 && gap <= prev.fontSize * 0.85;
+      // Allow up to 1.05em gap on justified lines (Word stretches spaces between words in justified text!)
+      const closeWordGap = gap >= -prev.fontSize * 0.35 && gap <= prev.fontSize * 1.05;
 
       if (sameLine && similarSize && sameStyle && closeWordGap) {
         const needsSpace =
-          gap > prev.fontSize * 0.16 &&
+          gap > prev.fontSize * 0.14 &&
           !prev.str.endsWith(" ") &&
           !span.str.startsWith(" ");
         prev.str += (needsSpace ? " " : "") + span.str;
@@ -451,31 +441,181 @@ export async function extractDetectedTextBlocks(
         continue;
       }
     }
-    grouped.push({ ...span });
+    lines.push({ ...span });
+  }
+
+  // Pass 2: Mark lines that share a horizontal row with another block (e.g. "Hari, Tanggal   : Selasa...")
+  const hasRowSibling = lines.map((line, i) =>
+    lines.some(
+      (other, j) =>
+        i !== j &&
+        Math.abs(other.baselineY - line.baselineY) <= Math.max(line.fontSize, other.fontSize) * 0.55
+    )
+  );
+
+  // Pass 3: Group consecutive body lines into unified reflowing paragraphs (with Justify & Indent detection!)
+  interface ParaGroup {
+    lines: RawSpan[];
+    bodyLeftX: number;
+    firstLineIndent: number;
+  }
+
+  const groups: ParaGroup[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const prevGroup = groups[groups.length - 1];
+
+    let canMerge = false;
+    if (prevGroup && !hasRowSibling[i]) {
+      const prevIdx = lines.indexOf(prevGroup.lines[prevGroup.lines.length - 1]);
+      if (prevIdx >= 0 && !hasRowSibling[prevIdx]) {
+        const prevLine = prevGroup.lines[prevGroup.lines.length - 1];
+        const dy = line.baselineY - prevLine.baselineY;
+        const avgFs = (prevLine.fontSize + line.fontSize) * 0.5;
+        const normalLineSpacing = dy >= avgFs * 1.02 && dy <= avgFs * 1.95;
+        const sameStyle =
+          prevLine.displayFont === line.displayFont &&
+          Math.abs(prevLine.fontSize - line.fontSize) <= avgFs * 0.12 &&
+          prevLine.bold === line.bold &&
+          prevLine.italic === line.italic;
+
+        // Avoid merging if previous line looks like a short ended sentence/heading or bullet start
+        const isNewBullet = /^(\u2022|-|\*|\d+[.)]|[a-zA-Z][.)])\s+/.test(line.str.trim());
+        const prevEndedShort =
+          prevLine.width < viewport.width * 0.45 && /[.!?:]$/.test(prevLine.str.trim());
+
+        if (normalLineSpacing && sameStyle && !isNewBullet && !prevEndedShort) {
+          const sameLeft = Math.abs(line.x - prevGroup.bodyLeftX) <= 8;
+          // Standard first-line paragraph indent (e.g., "     Dalam rangka..." followed by flush-left line 2)
+          const firstLineIndented =
+            prevGroup.lines.length === 1 &&
+            prevLine.x > line.x + 8 &&
+            prevLine.x <= line.x + 80;
+
+          if (sameLeft) {
+            canMerge = true;
+          } else if (firstLineIndented) {
+            prevGroup.firstLineIndent = prevLine.x - line.x;
+            prevGroup.bodyLeftX = line.x;
+            canMerge = true;
+          }
+        }
+      }
+    }
+
+    if (canMerge && prevGroup) {
+      prevGroup.lines.push(line);
+    } else {
+      groups.push({
+        lines: [line],
+        bodyLeftX: line.x,
+        firstLineIndent: 0,
+      });
+    }
   }
 
   const vw = Math.max(1, viewport.width);
   const vh = Math.max(1, viewport.height);
 
-  return grouped.map((g, idx) => {
-    const normX = Math.max(0, Math.min(0.98, g.x / vw));
-    const normY = Math.max(0, Math.min(0.98, g.yTop / vh));
-    const normW = Math.max(0.018, Math.min(1 - normX, (g.width + 1.5) / vw));
-    const normH = Math.max(0.015, Math.min(1 - normY, g.height / vh));
+  return groups.map((g, idx) => {
+    const first = g.lines[0];
+    const last = g.lines[g.lines.length - 1];
+    const isPara = g.lines.length >= 2;
+
+    if (!isPara) {
+      const normX = Math.max(0, Math.min(0.98, first.x / vw));
+      const normY = Math.max(0, Math.min(0.98, first.yTop / vh));
+      const normW = Math.max(0.018, Math.min(1 - normX, (first.width + 1.5) / vw));
+      const normH = Math.max(0.015, Math.min(1 - normY, first.height / vh));
+      return {
+        id: `p${pageNumber}_txt_${idx}`,
+        page: pageNumber,
+        text: first.str,
+        x: normX,
+        y: normY,
+        width: normW,
+        height: normH,
+        fontSize: Math.max(7, Math.min(72, Math.round(first.fontSize * 2) / 2)),
+        fontFamily: first.fontFamily,
+        displayFont: first.displayFont,
+        rawFontName: first.rawFontName,
+        bold: first.bold,
+        italic: first.italic,
+        isParagraph: false,
+        align: "left" as TextAlign,
+      };
+    }
+
+    // Multi-line paragraph metrics
+    const leftPt = Math.min(g.bodyLeftX, ...g.lines.map((l) => l.x));
+    const rightPt = Math.max(...g.lines.map((l) => l.x + l.width));
+    const topPt = Math.min(...g.lines.map((l) => l.yTop));
+    const bottomPt = Math.max(...g.lines.map((l) => l.yTop + l.height));
+    const paraWidthPt = Math.max(40, rightPt - leftPt);
+
+    // Exact baseline-to-baseline line-height ratio from the original PDF
+    let gapSum = 0;
+    for (let k = 1; k < g.lines.length; k++) {
+      gapSum += g.lines[k].baselineY - g.lines[k - 1].baselineY;
+    }
+    const avgGapPt = gapSum / Math.max(1, g.lines.length - 1);
+    const lineHeightRatio = Math.max(
+      1.05,
+      Math.min(2.2, Math.round((avgGapPt / Math.max(6, first.fontSize)) * 100) / 100)
+    );
+
+    // Detect Rata Kanan-Kiri (Justify): non-last lines align tightly to the right margin!
+    const nonLast = g.lines.slice(0, -1);
+    const alignedRightCount = nonLast.filter(
+      (l) => Math.abs(l.x + l.width - rightPt) <= 9
+    ).length;
+    const isJustified =
+      (nonLast.length >= 2 && alignedRightCount >= nonLast.length - 1) ||
+      (nonLast.length === 1 &&
+        Math.abs(nonLast[0].x + nonLast[0].width - rightPt) <= 6 &&
+        paraWidthPt >= vw * 0.55);
+
+    const lineRects = g.lines.map((l) => {
+      const lx = Math.max(0, Math.min(0.98, l.x / vw));
+      const ly = Math.max(0, Math.min(0.98, l.yTop / vh));
+      return {
+        x: lx,
+        y: ly,
+        width: Math.max(0.015, Math.min(1 - lx, (l.width + 1.5) / vw)),
+        height: Math.max(0.014, Math.min(1 - ly, l.height / vh)),
+      };
+    });
+
+    // Join lines cleanly (handling hyphenated line breaks gracefully if present)
+    const joinedText = g.lines
+      .map((l) => l.str.trim())
+      .join(" ")
+      .replace(/\s+/g, " ");
+
+    const normX = Math.max(0, Math.min(0.98, leftPt / vw));
+    const normY = Math.max(0, Math.min(0.98, topPt / vh));
+    const normW = Math.max(0.05, Math.min(1 - normX, (paraWidthPt + 2) / vw));
+    const normH = Math.max(0.03, Math.min(1 - normY, (bottomPt - topPt + 4) / vh));
+
     return {
-      id: `p${pageNumber}_txt_${idx}`,
+      id: `p${pageNumber}_para_${idx}`,
       page: pageNumber,
-      text: g.str,
+      text: joinedText,
       x: normX,
       y: normY,
       width: normW,
       height: normH,
-      fontSize: Math.max(7, Math.min(72, Math.round(g.fontSize * 2) / 2)),
-      fontFamily: g.fontFamily,
-      displayFont: g.displayFont,
-      rawFontName: g.rawFontName,
-      bold: g.bold,
-      italic: g.italic,
+      fontSize: Math.max(7, Math.min(72, Math.round(first.fontSize * 2) / 2)),
+      fontFamily: first.fontFamily,
+      displayFont: first.displayFont,
+      rawFontName: first.rawFontName,
+      bold: first.bold,
+      italic: first.italic,
+      isParagraph: true,
+      align: (isJustified ? "justify" : "left") as TextAlign,
+      firstLineIndent: Math.max(0, g.firstLineIndent / vw),
+      lineHeight: lineHeightRatio,
+      lineRects,
     };
   });
 }

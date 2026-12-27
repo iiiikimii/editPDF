@@ -45,6 +45,8 @@ export interface CoverRect {
   color: string;
 }
 
+export type TextAlign = "left" | "center" | "right" | "justify";
+
 export interface CanvasAnnotation {
   id: string;
   page: number;
@@ -55,6 +57,8 @@ export interface CanvasAnnotation {
   height: number;
   /** Original PDF text box erased under this edit (stays covered even if moved) */
   coverRect?: CoverRect;
+  /** Per-line cover rects for multi-line reflowed paragraphs */
+  coverRects?: CoverRect[];
   text: string;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   /** Optional display font stack matching the uploaded PDF's original font or chosen Word font */
@@ -65,7 +69,13 @@ export interface CanvasAnnotation {
   bold: boolean;
   italic: boolean;
   underline?: boolean;
-  align?: "left" | "center" | "right";
+  align?: TextAlign;
+  /** First-line indent in normalized page width (0..1) for indented paragraphs */
+  firstLineIndent?: number;
+  /** Line-height multiplier matching original PDF baseline spacing */
+  lineHeight?: number;
+  /** Enables automatic paragraph reflow & justify wrapping */
+  isParagraph?: boolean;
   /** Links an edited text overlay back to a detected original PDF text block */
   sourceBlockId?: string;
   /** Original untouched text snapshot to detect & auto-clean no-op clicks */
@@ -152,6 +162,12 @@ export interface DetectedTextBlock {
   pdfFontId?: string;
   bold: boolean;
   italic: boolean;
+  /** Paragraph metadata when multiple lines belong to one justified/reflowing paragraph */
+  isParagraph?: boolean;
+  align?: TextAlign;
+  firstLineIndent?: number;
+  lineHeight?: number;
+  lineRects?: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
 export interface DocumentFontProfile {
