@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 
-use crate::ops::{get_page_box_and_rotation, load_document, save_document};
+use crate::ops::{get_page_geometry, load_document, save_document};
 use crate::types::{CanvasAnnotation, RichDocumentSpec};
 
 fn parse_hex_color(hex: &str) -> (f32, f32, f32) {
@@ -22,25 +22,33 @@ fn parse_hex_color(hex: &str) -> (f32, f32, f32) {
     (0.06, 0.09, 0.16)
 }
 
-/// Escapes text for PDF Type1 WinAnsi / StandardEncoding literal strings.
-fn pdf_escape_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
+/// Encodes text into a PDF literal string using WinAnsiEncoding bytes (octal-escaped for > 0x7E)
+/// so ASCII, bullets, em-dashes, smart quotes, and Latin-1 characters never turn into UTF-8 mojibake.
+fn pdf_escape_winansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 12);
     for ch in input.chars() {
-        let mapped = match ch {
-            '\u{2018}' | '\u{2019}' => '\'',
-            '\u{201C}' | '\u{201D}' => '"',
-            '\u{2013}' | '\u{2014}' => '-',
-            '\u{2022}' => '*',
-            '\u{00A0}' => ' ',
-            c if (c as u32) >= 32 && (c as u32) <= 126 => c,
-            c if (c as u32) >= 160 && (c as u32) <= 255 => c,
-            _ => ' ',
+        let byte: u8 = match ch {
+            '\u{2018}' => 0x91, // ‘
+            '\u{2019}' => 0x92, // ’
+            '\u{201C}' => 0x93, // “
+            '\u{201D}' => 0x94, // ”
+            '\u{2022}' => 0x95, // •
+            '\u{2013}' => 0x96, // –
+            '\u{2014}' => 0x97, // —
+            '\u{20AC}' => 0x80, // €
+            '\u{2026}' => 0x85, // …
+            '\u{2122}' => 0x99, // ™
+            '\u{00A0}' => 0x20,
+            c if (c as u32) >= 32 && (c as u32) <= 126 => c as u8,
+            c if (c as u32) >= 160 && (c as u32) <= 255 => c as u8,
+            _ => b' ',
         };
-        match mapped {
-            '\\' => out.push_str("\\\\"),
-            '(' => out.push_str("\\("),
-            ')' => out.push_str("\\)"),
-            c => out.push(c),
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'(' => out.push_str("\\("),
+            b')' => out.push_str("\\)"),
+            b if b >= 32 && b <= 126 => out.push(b as char),
+            b => out.push_str(&format!("\\{:03o}", b)),
         }
     }
     out
@@ -77,11 +85,11 @@ fn approx_char_width(family: &str, font_size: f32, bold: bool) -> f32 {
     {
         0.60
     } else if family.to_lowercase().contains("times") || family.to_lowercase().contains("serif") {
-        0.48
+        0.46
     } else {
-        0.52
+        0.50
     };
-    let weight = if bold { 1.06 } else { 1.0 };
+    let weight = if bold { 1.05 } else { 1.0 };
     font_size * base * weight
 }
 
@@ -149,7 +157,38 @@ fn ensure_page_resources_dict(doc: &mut Document, page_id: ObjectId) -> Result<O
             Ok(res_id)
         }
         _ => {
-            let res_id = doc.add_object(dictionary! {});
+            // Check inherited Resources from parent /Pages before creating empty one
+            let mut parent = doc
+                .get_dictionary(page_id)
+                .ok()
+                .and_then(|d| d.get(b"Parent").ok())
+                .and_then(|o| o.as_reference().ok());
+            let mut inherited: Option<Object> = None;
+            let mut depth = 0;
+            while let Some(pid) = parent {
+                if depth > 16 {
+                    break;
+                }
+                depth += 1;
+                if let Ok(pdict) = doc.get_dictionary(pid) {
+                    if let Ok(res) = pdict.get(b"Resources") {
+                        inherited = Some(res.clone());
+                        break;
+                    }
+                    parent = pdict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+                } else {
+                    break;
+                }
+            }
+
+            let res_dict = match inherited {
+                Some(Object::Reference(rid)) => {
+                    doc.get_dictionary(rid).cloned().unwrap_or_else(|_| dictionary! {})
+                }
+                Some(Object::Dictionary(d)) => d,
+                _ => dictionary! {},
+            };
+            let res_id = doc.add_object(Object::Dictionary(res_dict));
             if let Ok(page_dict) = doc.get_dictionary_mut(page_id) {
                 page_dict.set("Resources", Object::Reference(res_id));
             }
@@ -238,12 +277,18 @@ fn add_ext_gstate_alpha(doc: &mut Document, gs_dict_id: ObjectId, alpha: f32) ->
     key
 }
 
-fn append_content_stream(
+/// Safely wraps existing page content streams inside `q ... Q` BEFORE appending our overlay.
+/// This guarantees that uploaded PDFs with unbalanced `cm` transforms (flipped Y-axis,
+/// scaled matrices, clipping paths, etc.) NEVER corrupt our overlay coordinates or text!
+fn append_isolated_overlay_stream(
     doc: &mut Document,
     page_id: ObjectId,
     overlay_ops: String,
 ) -> Result<(), String> {
-    let stream_id = doc.add_object(Stream::new(dictionary! {}, overlay_ops.into_bytes()));
+    let push_id = doc.add_object(Stream::new(dictionary! {}, b"q\n".to_vec()));
+    let pop_and_overlay = format!("\nQ\n{overlay_ops}");
+    let overlay_id = doc.add_object(Stream::new(dictionary! {}, pop_and_overlay.into_bytes()));
+
     let existing = doc
         .get_dictionary(page_id)
         .map_err(|e| format!("Invalid page dictionary: {e}"))?
@@ -253,11 +298,16 @@ fn append_content_stream(
 
     let new_contents = match existing {
         Some(Object::Array(mut arr)) => {
-            arr.push(Object::Reference(stream_id));
+            arr.insert(0, Object::Reference(push_id));
+            arr.push(Object::Reference(overlay_id));
             Object::Array(arr)
         }
-        Some(other) => Object::Array(vec![other, Object::Reference(stream_id)]),
-        None => Object::Reference(stream_id),
+        Some(single) => Object::Array(vec![
+            Object::Reference(push_id),
+            single,
+            Object::Reference(overlay_id),
+        ]),
+        None => Object::Reference(doc.add_object(Stream::new(dictionary! {}, overlay_ops.into_bytes()))),
     };
 
     let page_dict = doc
@@ -265,6 +315,65 @@ fn append_content_stream(
         .map_err(|e| format!("Failed updating Contents: {e}"))?;
     page_dict.set("Contents", new_contents);
     Ok(())
+}
+
+/// Computes the visual (displayed) width & height and the PDF `cm` matrix that maps
+/// standard upright visual coordinates (origin bottom-left of visible CropBox/MediaBox,
+/// size `vis_w × vis_h`) into the page's raw unrotated PDF user space.
+fn visual_to_pdf_transform(
+    x0: f32,
+    y0: f32,
+    raw_w: f32,
+    raw_h: f32,
+    rotation: i64,
+) -> (f32, f32, String) {
+    match rotation.rem_euclid(360) {
+        90 => {
+            // Page rotated 90° clockwise: visual width = raw_h, visual height = raw_w
+            // visual (vx, vy) -> raw (x0 + raw_w - vy, y0 + raw_h - vx)? Wait:
+            // PDF Rotate 90 CW maps raw (0,0) -> top-left of screen, raw +x -> screen down, raw +y -> screen right!
+            // Therefore: raw_x = x0 + (vis_h - vy), raw_y = y0 + vx  => Wait:
+            // Let's check exact corners for Rotate 90 CW:
+            // Screen bottom-left (vx=0, vy=0) = raw bottom-right (x0 + raw_w, y0)
+            // Screen bottom-right (vx=raw_h, vy=0) = raw top-right (x0 + raw_w, y0 + raw_h)
+            // Screen top-left (vx=0, vy=raw_w) = raw bottom-left (x0, y0)
+            // So raw_x = x0 + raw_w - vy, raw_y = y0 + vx  => matrix [0 1 -1 0 (x0+raw_w) y0] cm!
+            (
+                raw_h,
+                raw_w,
+                format!("0 1 -1 0 {:.3} {:.3} cm\n", x0 + raw_w, y0),
+            )
+        }
+        180 => {
+            // Rotate 180: raw_x = x0 + raw_w - vx, raw_y = y0 + raw_h - vy
+            (
+                raw_w,
+                raw_h,
+                format!("-1 0 0 -1 {:.3} {:.3} cm\n", x0 + raw_w, y0 + raw_h),
+            )
+        }
+        270 => {
+            // Rotate 270 CW (90 CCW):
+            // Screen bottom-left (0, 0) = raw top-left (x0, y0 + raw_h)
+            // Screen bottom-right (raw_h, 0) = raw bottom-left (x0, y0)
+            // Screen top-left (0, raw_w) = raw top-right (x0 + raw_w, y0 + raw_h)
+            // So raw_x = x0 + vy, raw_y = y0 + raw_h - vx => matrix [0 -1 1 0 x0 (y0+raw_h)] cm!
+            (
+                raw_h,
+                raw_w,
+                format!("0 -1 1 0 {:.3} {:.3} cm\n", x0, y0 + raw_h),
+            )
+        }
+        _ => {
+            // Rotate 0: translate by (x0, y0) if MediaBox/CropBox has non-zero origin
+            let cm = if x0.abs() > 0.01 || y0.abs() > 0.01 {
+                format!("1 0 0 1 {:.3} {:.3} cm\n", x0, y0)
+            } else {
+                String::new()
+            };
+            (raw_w, raw_h, cm)
+        }
+    }
 }
 
 pub fn apply_annotations_bytes(
@@ -290,13 +399,15 @@ pub fn apply_annotations_bytes(
             continue;
         };
 
-        let (page_w, page_h, _) = get_page_box_and_rotation(&doc, page_id);
+        let (x0, y0, raw_w, raw_h, rotation) = get_page_geometry(&doc, page_id);
+        let (page_w, page_h, page_cm) = visual_to_pdf_transform(x0, y0, raw_w, raw_h, rotation);
+
         let res_id = ensure_page_resources_dict(&mut doc, page_id)?;
         let font_dict_id = ensure_subdict_on_resources(&mut doc, res_id, b"Font")?;
         let gs_dict_id = ensure_subdict_on_resources(&mut doc, res_id, b"ExtGState")?;
         let xobj_dict_id = ensure_subdict_on_resources(&mut doc, res_id, b"XObject")?;
 
-        let mut ops = String::from("q\n");
+        let mut ops = format!("q\n{page_cm}");
 
         for ann in items {
             let x_pt = ann.x.clamp(0.0, 1.0) * page_w;
@@ -391,10 +502,10 @@ pub fn apply_annotations_bytes(
                         select_font_key(&ann.font_family, ann.bold, ann.italic);
                     add_standard_font(&mut doc, font_dict_id, font_key, base_font);
 
-                    // Erase ONLY the exact original PDF text bounding box (tight 0.4pt margin so adjacent lines/borders stay untouched)
+                    // Erase ONLY the exact original PDF text bounding box (tight 0.6pt margin to clear antialiasing without touching adjacent lines)
                     if let Some(cover) = &ann.cover_rect {
                         let (cr, cg, cb) = parse_hex_color(&cover.color);
-                        let pad = 0.4_f32;
+                        let pad = 0.6_f32;
                         let cx = (cover.x.clamp(0.0, 1.0) * page_w - pad).max(0.0);
                         let cw = (cover.width.clamp(0.0, 1.0) * page_w + pad * 2.0).max(1.0);
                         let ch = (cover.height.clamp(0.0, 1.0) * page_h + pad * 2.0).max(1.0);
@@ -405,34 +516,31 @@ pub fn apply_annotations_bytes(
                         ));
                     }
 
+                    // Optional explicit fill color (only drawn if the user turned on Latar Putih)
                     if !ann.fill_color.is_empty() && ann.fill_color != "transparent" {
                         let (fr, fg, fb) = parse_hex_color(&ann.fill_color);
-                        // Slight 1.5pt padding cleanly covers underlying original PDF glyph edges
-                        let pad = 1.5_f32;
-                        let bx = (x_pt - pad).max(0.0);
-                        let by = (y_bottom_pt - pad).max(0.0);
-                        let bw = w_pt + pad * 2.0;
-                        let bh = h_pt + pad * 2.0;
                         ops.push_str(&format!(
-                            "q /{gs_key} gs {fr:.3} {fg:.3} {fb:.3} rg {bx:.2} {by:.2} {bw:.2} {bh:.2} re f Q\n"
+                            "q /{gs_key} gs {fr:.3} {fg:.3} {fb:.3} rg {x_pt:.2} {y_bottom_pt:.2} {w_pt:.2} {h_pt:.2} re f Q\n"
                         ));
                     }
 
                     if !ann.text.is_empty() {
                         let (tr, tg, tb) = parse_hex_color(&ann.color);
                         let font_size = ann.font_size.clamp(6.0, 96.0);
-                        let leading = font_size * 1.28;
-                        let wrap_w = if ann.width > 0.04 {
-                            (w_pt - 2.0).max(40.0)
-                        } else {
-                            (page_w - x_pt - 24.0).max(120.0)
-                        };
-                        let lines =
-                            wrap_text(&ann.text, wrap_w, &ann.font_family, font_size, ann.bold);
+                        let leading = font_size * 1.18;
 
-                        let first_baseline_y = (page_h - y_top_pt - font_size * 0.88).max(8.0);
+                        // NEVER force unwanted word-wrap on single-line edited text!
+                        // Only split into multiple lines if the user explicitly typed '\n'.
+                        let lines: Vec<String> = if ann.text.contains('\n') {
+                            ann.text.split('\n').map(|s| s.to_string()).collect()
+                        } else {
+                            vec![ann.text.clone()]
+                        };
+
+                        // Align baseline precisely to match PDF.js & browser rendering
+                        let first_baseline_y = (page_h - y_top_pt - font_size * 0.86).max(4.0);
                         for (i, line) in lines.iter().enumerate() {
-                            let line_y = (first_baseline_y - (i as f32) * leading).max(4.0);
+                            let line_y = (first_baseline_y - (i as f32) * leading).max(2.0);
                             let approx_w = line.chars().count() as f32
                                 * approx_char_width(&ann.font_family, font_size, ann.bold);
                             let line_x = match ann.align.as_str() {
@@ -440,13 +548,13 @@ pub fn apply_annotations_bytes(
                                 "right" => x_pt + (w_pt - approx_w).max(0.0),
                                 _ => x_pt,
                             };
-                            let escaped = pdf_escape_text(line);
+                            let escaped = pdf_escape_winansi(line);
                             ops.push_str(&format!(
-                                "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {tr:.3} {tg:.3} {tb:.3} rg {line_x:.2} {line_y:.2} Td ({escaped}) Tj ET Q\n"
+                                "q /{gs_key} gs BT /{font_key} {font_size:.2} Tf {tr:.3} {tg:.3} {tb:.3} rg 1 0 0 1 {line_x:.2} {line_y:.2} Tm ({escaped}) Tj ET Q\n"
                             ));
                             if ann.underline && !line.trim().is_empty() {
                                 let ul_y = (line_y - font_size * 0.14).max(1.0);
-                                let ul_w = approx_w.min(w_pt.max(approx_w));
+                                let ul_w = approx_w;
                                 let ul_thick = (font_size * 0.065).max(0.6);
                                 ops.push_str(&format!(
                                     "q /{gs_key} gs {tr:.3} {tg:.3} {tb:.3} RG {ul_thick:.2} w {line_x:.2} {ul_y:.2} m {:.2} {ul_y:.2} l S Q\n",
@@ -457,10 +565,9 @@ pub fn apply_annotations_bytes(
                     }
                 }
                 "note" => {
-                    // Add an Acrobat-compatible sticky note annotation + visual indicator
                     let note_size = 18.0_f32;
-                    let nx = x_pt;
-                    let ny = (page_h - y_top_pt - note_size).max(0.0);
+                    let nx = x0 + x_pt;
+                    let ny = y0 + (page_h - y_top_pt - note_size).max(0.0);
                     let annot_id = doc.add_object(dictionary! {
                         "Type" => "Annot",
                         "Subtype" => "Text",
@@ -522,7 +629,7 @@ pub fn apply_annotations_bytes(
         }
 
         ops.push_str("Q\n");
-        append_content_stream(&mut doc, page_id, ops)?;
+        append_isolated_overlay_stream(&mut doc, page_id, ops)?;
     }
 
     doc.compress();
@@ -548,10 +655,12 @@ pub fn add_watermark_bytes(
     let rad = angle_deg.to_radians();
     let cos = rad.cos();
     let sin = rad.sin();
-    let escaped = pdf_escape_text(text);
+    let escaped = pdf_escape_winansi(text);
 
     for (_, page_id) in pages {
-        let (page_w, page_h, _) = get_page_box_and_rotation(&doc, page_id);
+        let (x0, y0, raw_w, raw_h, rotation) = get_page_geometry(&doc, page_id);
+        let (page_w, page_h, page_cm) = visual_to_pdf_transform(x0, y0, raw_w, raw_h, rotation);
+
         let res_id = ensure_page_resources_dict(&mut doc, page_id)?;
         let font_dict_id = ensure_subdict_on_resources(&mut doc, res_id, b"Font")?;
         let gs_dict_id = ensure_subdict_on_resources(&mut doc, res_id, b"ExtGState")?;
@@ -566,10 +675,10 @@ pub fn add_watermark_bytes(
         let ty = cy - (approx_w * 0.5) * sin;
 
         let ops = format!(
-            "q /{gs_key} gs BT /EP_HB {size:.2} Tf {r:.3} {g:.3} {b:.3} rg {cos:.4} {sin:.4} {:.4} {cos:.4} {tx:.2} {ty:.2} Tm ({escaped}) Tj ET Q\n",
+            "q\n{page_cm}/{gs_key} gs BT /EP_HB {size:.2} Tf {r:.3} {g:.3} {b:.3} rg {cos:.4} {sin:.4} {:.4} {cos:.4} {tx:.2} {ty:.2} Tm ({escaped}) Tj ET Q\n",
             -sin
         );
-        append_content_stream(&mut doc, page_id, ops)?;
+        append_isolated_overlay_stream(&mut doc, page_id, ops)?;
     }
 
     doc.compress();
@@ -658,7 +767,7 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
                     2.0,
                     4.0,
                     18.0,
-                    "* ".to_string(),
+                    "\u{2022} ".to_string(),
                 ),
                 "numbered" => {
                     numbered_idx += 1;
@@ -732,7 +841,7 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
                 _ => margin + indent_x,
             };
 
-            let escaped = pdf_escape_text(line);
+            let escaped = pdf_escape_winansi(line);
             if let Some(stream) = page_streams.last_mut() {
                 stream.push_str(&format!(
                     "BT /{font_key} {font_size:.2} Tf {r:.3} {g:.3} {b:.3} rg {x_pos:.2} {text_y:.2} Td ({escaped}) Tj ET\n"
@@ -745,7 +854,7 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
             let bar_x = margin + 4.0;
             if let Some(stream) = page_streams.last_mut() {
                 stream.push_str(&format!(
-                    "q 0.31 0.27 0.90 RG 2.5 w {bar_x:.2} {:.2} m {bar_x:.2} {:.2} l S Q\n",
+                    "q 0.17 0.34 0.60 RG 2.5 w {bar_x:.2} {:.2} m {bar_x:.2} {:.2} l S Q\n",
                     cursor_y + 4.0,
                     quote_start_y - 2.0
                 ));
@@ -755,7 +864,6 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
         cursor_y -= space_after;
     }
 
-    // Build final lopdf Document with headers, footers, and page numbers
     let total_pages = page_streams.len();
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -794,7 +902,7 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
 
         if !spec.header_text.trim().is_empty() {
             let hy = page_h - (margin * 0.52);
-            let esc = pdf_escape_text(&spec.header_text);
+            let esc = pdf_escape_winansi(&spec.header_text);
             stream_str.push_str(&format!(
                 "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin:.2} {hy:.2} Td ({esc}) Tj ET\n"
             ));
@@ -802,7 +910,7 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
 
         let footer_y = margin * 0.48;
         if !spec.footer_text.trim().is_empty() {
-            let esc = pdf_escape_text(&spec.footer_text);
+            let esc = pdf_escape_winansi(&spec.footer_text);
             stream_str.push_str(&format!(
                 "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin:.2} {footer_y:.2} Td ({esc}) Tj ET\n"
             ));

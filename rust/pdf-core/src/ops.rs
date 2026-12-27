@@ -47,7 +47,7 @@ fn resolve_inheritable_key<'a>(
     None
 }
 
-pub fn get_page_box_and_rotation(doc: &Document, page_id: ObjectId) -> (f32, f32, i64) {
+pub fn get_page_geometry(doc: &Document, page_id: ObjectId) -> (f32, f32, f32, f32, i64) {
     let rotation = resolve_inheritable_key(doc, page_id, b"Rotate")
         .and_then(|o| o.as_i64().ok())
         .unwrap_or(0)
@@ -56,21 +56,28 @@ pub fn get_page_box_and_rotation(doc: &Document, page_id: ObjectId) -> (f32, f32
     let box_obj = resolve_inheritable_key(doc, page_id, b"CropBox")
         .or_else(|| resolve_inheritable_key(doc, page_id, b"MediaBox"));
 
-    let (width, height) = box_obj
+    let (x0, y0, width, height) = box_obj
         .and_then(|o| o.as_array().ok())
         .and_then(|arr| {
             if arr.len() == 4 {
-                let x0 = object_to_f32(&arr[0])?;
-                let y0 = object_to_f32(&arr[1])?;
-                let x1 = object_to_f32(&arr[2])?;
-                let y1 = object_to_f32(&arr[3])?;
-                Some(((x1 - x0).abs(), (y1 - y0).abs()))
+                let ax0 = object_to_f32(&arr[0])?;
+                let ay0 = object_to_f32(&arr[1])?;
+                let ax1 = object_to_f32(&arr[2])?;
+                let ay1 = object_to_f32(&arr[3])?;
+                let min_x = ax0.min(ax1);
+                let min_y = ay0.min(ay1);
+                Some((min_x, min_y, (ax1 - ax0).abs(), (ay1 - ay0).abs()))
             } else {
                 None
             }
         })
-        .unwrap_or((595.28, 841.89));
+        .unwrap_or((0.0, 0.0, 595.28, 841.89));
 
+    (x0, y0, width, height, rotation)
+}
+
+pub fn get_page_box_and_rotation(doc: &Document, page_id: ObjectId) -> (f32, f32, i64) {
+    let (_, _, width, height, rotation) = get_page_geometry(doc, page_id);
     (width, height, rotation)
 }
 
