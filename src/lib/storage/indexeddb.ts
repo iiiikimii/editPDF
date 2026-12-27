@@ -63,6 +63,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 class LocalIndexedDbProvider implements StorageProvider {
   private pendingDocTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private pendingDocPayloads = new Map<string, DocumentRecord>();
 
   async listFolders(): Promise<FolderItem[]> {
     const db = await openDb();
@@ -174,11 +175,26 @@ class LocalIndexedDbProvider implements StorageProvider {
   scheduleDocumentSave(doc: DocumentRecord, delayMs = 650): void {
     const existing = this.pendingDocTimers.get(doc.id);
     if (existing) clearTimeout(existing);
+    this.pendingDocPayloads.set(doc.id, doc);
     const timer = setTimeout(() => {
       this.pendingDocTimers.delete(doc.id);
+      this.pendingDocPayloads.delete(doc.id);
       void this.saveDocument(doc);
     }, delayMs);
     this.pendingDocTimers.set(doc.id, timer);
+  }
+
+  /**
+   * Flushes any pending debounced saves immediately (e.g. before switching documents or closing tab).
+   */
+  async flushPendingSaves(): Promise<void> {
+    const entries = Array.from(this.pendingDocPayloads.entries());
+    for (const [id, timer] of this.pendingDocTimers.entries()) {
+      clearTimeout(timer);
+      this.pendingDocTimers.delete(id);
+    }
+    this.pendingDocPayloads.clear();
+    await Promise.all(entries.map(([, doc]) => this.saveDocument(doc)));
   }
 
   async deleteDocument(docId: string): Promise<void> {
@@ -187,6 +203,7 @@ class LocalIndexedDbProvider implements StorageProvider {
       clearTimeout(pending);
       this.pendingDocTimers.delete(docId);
     }
+    this.pendingDocPayloads.delete(docId);
     const db = await openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_DOCS, "readwrite");

@@ -68,6 +68,8 @@ export interface CanvasAnnotation {
   align?: "left" | "center" | "right";
   /** Links an edited text overlay back to a detected original PDF text block */
   sourceBlockId?: string;
+  /** Original untouched text snapshot to detect & auto-clean no-op clicks */
+  originalText?: string;
   color: string;
   fillColor: string;
   opacity: number;
