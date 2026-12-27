@@ -335,10 +335,20 @@ export function WordStudioEditor({
                   )}
 
                   <textarea
-                    rows={Math.max(1, Math.ceil((block.text.length + 1) / 72))}
+                    rows={1}
                     value={block.text}
                     onFocus={() => setActiveBlockId(block.id)}
-                    onChange={(e) => updateBlock(block.id, { text: e.target.value })}
+                    ref={(el) => {
+                      if (el) {
+                        el.style.height = "auto";
+                        el.style.height = `${el.scrollHeight}px`;
+                      }
+                    }}
+                    onChange={(e) => {
+                      e.currentTarget.style.height = "auto";
+                      e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+                      updateBlock(block.id, { text: e.target.value });
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();

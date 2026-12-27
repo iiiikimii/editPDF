@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   BookmarkCheck,
   Check,
   Eraser,
@@ -776,6 +778,18 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const moveSelected = (id: string, dir: -1 | 1) => {
+    setSelected((prev) => {
+      const idx = prev.indexOf(id);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
@@ -812,25 +826,52 @@ export function MergeModal({ open, documents, onClose, onMerge }: MergeModalProp
               const orderIdx = selected.indexOf(doc.id);
               const isSelected = orderIdx !== -1;
               return (
-                <button
+                <div
                   key={doc.id}
-                  onClick={() => toggle(doc.id)}
                   className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
                     isSelected
                       ? "border-[#2b579a] bg-blue-50/70 dark:bg-blue-500/15"
                       : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   }`}
                 >
-                  <span className="truncate font-medium">{doc.name}</span>
-                  <span className="ml-2 flex shrink-0 items-center gap-2 text-slate-500">
-                    {doc.pageCount} hal
+                  <button
+                    type="button"
+                    onClick={() => toggle(doc.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
                     {isSelected && (
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2b579a] text-[10px] font-bold text-white">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2b579a] text-[10px] font-bold text-white">
                         {orderIdx + 1}
                       </span>
                     )}
-                  </span>
-                </button>
+                    <span className="truncate font-medium">{doc.name}</span>
+                  </button>
+                  <div className="ml-2 flex shrink-0 items-center gap-1 text-slate-500">
+                    <span>{doc.pageCount} hal</span>
+                    {isSelected && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={orderIdx === 0}
+                          title="Geser ke atas"
+                          onClick={() => moveSelected(doc.id, -1)}
+                          className="rounded p-0.5 hover:bg-white disabled:opacity-30 dark:hover:bg-slate-800"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={orderIdx === selected.length - 1}
+                          title="Geser ke bawah"
+                          onClick={() => moveSelected(doc.id, 1)}
+                          className="rounded p-0.5 hover:bg-white disabled:opacity-30 dark:hover:bg-slate-800"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -932,7 +973,34 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
               onChange={(e) => setRangeText(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
-            <p className="mt-1 text-xs text-slate-500">Terpilih {parsedPages.length} halaman</p>
+            {pageCount <= 24 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {Array.from({ length: pageCount }, (_, i) => i + 1).map((pg) => {
+                  const active = parsedPages.includes(pg);
+                  return (
+                    <button
+                      key={pg}
+                      type="button"
+                      onClick={() => {
+                        const set = new Set(parsedPages);
+                        if (set.has(pg)) set.delete(pg);
+                        else set.add(pg);
+                        const sorted = Array.from(set).sort((a, b) => a - b);
+                        setRangeText(sorted.join(", "));
+                      }}
+                      className={`h-7 min-w-[28px] rounded-md px-1.5 text-xs font-semibold transition ${
+                        active
+                          ? "bg-[#2b579a] text-white"
+                          : "border border-slate-200 bg-white text-slate-600 hover:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      }`}
+                    >
+                      {pg}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <p className="mt-1.5 text-xs text-slate-500">Terpilih {parsedPages.length} halaman</p>
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">

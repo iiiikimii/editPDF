@@ -30,6 +30,7 @@ import {
   PanelLeft,
   PenTool,
   Pencil,
+  Printer,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -102,6 +103,7 @@ interface TopRibbonProps {
   onInsertImageFile: (file: File) => void;
   onCommitEdits: () => void;
   onDownloadPdf: () => void;
+  onPrintPdf: () => void;
   onExportDocx: () => void;
   onExportMarkdown: () => void;
   onExportPagePng: () => void;
@@ -245,9 +247,12 @@ export function TopRibbon(props: TopRibbonProps) {
           </button>
 
           <div className="mx-1 flex items-center gap-1.5 select-none">
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-white text-xs font-extrabold text-[#2b579a]">
-              W
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/favicon.svg"
+              alt="EditPDF"
+              className="h-6 w-6 rounded-md shadow-xs"
+            />
             <span className="hidden text-sm font-semibold tracking-tight sm:inline">EditPDF</span>
           </div>
 
@@ -793,6 +798,7 @@ export function TopRibbon(props: TopRibbonProps) {
 
             <RibbonGroup label="Export dari PDF">
               <BigRibbonBtn icon={Download} label="Simpan PDF" onClick={props.onDownloadPdf} />
+              <BigRibbonBtn icon={Printer} label="Cetak (Print)" onClick={props.onPrintPdf} title="Cetak dokumen PDF beserta seluruh editan (Ctrl+P)" />
               <BigRibbonBtn icon={FileDown} label="PDF → Word" onClick={props.onExportDocx} />
               <BigRibbonBtn
                 icon={FileCode2}

@@ -184,7 +184,6 @@ export function EditPdfApp() {
 
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
-  const pngExporterRef = useRef<(() => string | null) | null>(null);
   const applyFontAllRef = useRef<
     | ((opts: {
         fontFamily: "Helvetica" | "Times-Roman" | "Courier";
@@ -224,6 +223,15 @@ export function EditPdfApp() {
     if (darkMode) root.classList.add("dark");
     else root.classList.remove("dark");
   }, [darkMode]);
+
+  // Flush debounced IndexedDB saves on tab close so edits are never lost
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void workspaceStorage.flushPendingSaves();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   // Initial boot: initialize Rust/WASM + IndexedDB workspace + dedicated Saved Signatures store
   useEffect(() => {
@@ -382,14 +390,38 @@ export function EditPdfApp() {
     );
   }, [activeDoc, redoStack, mutateActiveDoc]);
 
+  /**
+   * Produces up-to-date PDF bytes for a document, always applying live non-empty edits
+   * (or compiling Word Studio changes) so Download, Print, Export, Merge, Split, and Compress
+   * NEVER drop recent edits.
+   */
+  const getMaterializedPdfBytes = useCallback(
+    async (doc: DocumentRecord, useRichDoc = false): Promise<Uint8Array> => {
+      if (useRichDoc && doc.richDoc) {
+        return pdfEngine.createDocumentPdf(doc.richDoc);
+      }
+      const meaningfulEdits = doc.annotations.filter((a) => {
+        if (a.kind !== "text") return true;
+        if (!a.sourceBlockId && a.text.trim() === "") return false;
+        if (a.sourceBlockId && a.originalText !== undefined && a.coverRect) {
+          const sameText = a.text === a.originalText;
+          const samePos =
+            Math.abs(a.x - a.coverRect.x) < 0.004 && Math.abs(a.y - a.coverRect.y) < 0.004;
+          if (sameText && samePos && !a.underline && !a.fillColor) return false;
+        }
+        return true;
+      });
+      if (meaningfulEdits.length === 0) return doc.pdfBytes;
+      return pdfEngine.applyAnnotations(doc.pdfBytes, meaningfulEdits);
+    },
+    []
+  );
+
   const handleCommitEdits = useCallback(async () => {
     if (!activeDoc || activeDoc.annotations.length === 0) return;
     setBusyLabel("Menyimpan perubahan...");
     try {
-      const nextBytes = await pdfEngine.applyAnnotations(
-        activeDoc.pdfBytes,
-        activeDoc.annotations
-      );
+      const nextBytes = await getMaterializedPdfBytes(activeDoc, false);
       const info = await pdfEngine.inspectPdf(nextBytes);
       mutateActiveDoc(
         (doc) => ({
@@ -409,7 +441,35 @@ export function EditPdfApp() {
     } finally {
       setBusyLabel(null);
     }
-  }, [activeDoc, mutateActiveDoc, showToast]);
+  }, [activeDoc, getMaterializedPdfBytes, mutateActiveDoc, showToast]);
+
+  const handlePrintPdf = useCallback(async () => {
+    if (!activeDoc) return;
+    setBusyLabel("Menyiapkan cetak...");
+    try {
+      const bytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blobUrl = URL.createObjectURL(new Blob([copy], { type: "application/pdf" }));
+      const win = window.open(blobUrl, "_blank");
+      if (win) {
+        win.addEventListener("load", () => {
+          try {
+            win.print();
+          } catch {
+            // user can press print in the opened PDF tab
+          }
+        });
+      } else {
+        showToast("Popup diblokir browser — izinkan popup untuk mencetak PDF");
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Gagal menyiapkan cetak PDF");
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [activeDoc, mode, getMaterializedPdfBytes, showToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -433,8 +493,15 @@ export function EditPdfApp() {
         if (mode === "pdf" && activeDoc && activeDoc.annotations.length > 0) {
           void handleCommitEdits();
         } else {
+          void workspaceStorage.flushPendingSaves();
           showToast("Dokumen tersimpan otomatis di perangkat Anda");
         }
+        return;
+      }
+
+      if (mod && key === "p") {
+        e.preventDefault();
+        void handlePrintPdf();
         return;
       }
 
@@ -442,6 +509,49 @@ export function EditPdfApp() {
         if (findOpen) setFindOpen(false);
         else setSelectedAnnId(null);
         return;
+      }
+
+      // Arrow keys nudge selected annotation with pixel-level precision when not typing
+      if (
+        !inInput &&
+        selectedAnnId &&
+        (e.key === "ArrowUp" ||
+          e.key === "ArrowDown" ||
+          e.key === "ArrowLeft" ||
+          e.key === "ArrowRight")
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.01 : 0.002;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        mutateActiveDoc((doc) => ({
+          ...doc,
+          annotations: doc.annotations.map((a) =>
+            a.id === selectedAnnId
+              ? {
+                  ...a,
+                  x: Math.max(0, Math.min(0.96, a.x + dx)),
+                  y: Math.max(0, Math.min(0.96, a.y + dy)),
+                }
+              : a
+          ),
+          updatedAt: Date.now(),
+        }));
+        return;
+      }
+
+      if (!inInput && mode === "pdf" && activeDoc) {
+        const total = pdfInfo?.pageCount ?? activeDoc.pageCount;
+        if (e.key === "PageDown") {
+          e.preventDefault();
+          setCurrentPage((p) => Math.min(total, p + 1));
+          return;
+        }
+        if (e.key === "PageUp") {
+          e.preventDefault();
+          setCurrentPage((p) => Math.max(1, p - 1));
+          return;
+        }
       }
 
       if (mod && selectedAnnId && (key === "b" || key === "i" || key === "u")) {
@@ -485,10 +595,12 @@ export function EditPdfApp() {
     handleUndo,
     handleRedo,
     handleCommitEdits,
+    handlePrintPdf,
     selectedAnnId,
     mutateActiveDoc,
     mode,
     activeDoc,
+    pdfInfo,
     findOpen,
     showToast,
   ]);
@@ -812,39 +924,28 @@ export function EditPdfApp() {
 
   const handleDownloadPdf = async () => {
     if (!activeDoc) return;
-    let bytes = activeDoc.pdfBytes;
-    if (mode === "document" && activeDoc.richDoc) {
-      setBusyLabel("Menyusun PDF...");
-      try {
-        bytes = await pdfEngine.createDocumentPdf(activeDoc.richDoc);
-      } finally {
-        setBusyLabel(null);
-      }
-    } else if (activeDoc.annotations.length > 0) {
-      setBusyLabel("Menyusun PDF...");
-      try {
-        bytes = await pdfEngine.applyAnnotations(activeDoc.pdfBytes, activeDoc.annotations);
-      } finally {
-        setBusyLabel(null);
-      }
+    setBusyLabel("Menyusun PDF...");
+    try {
+      const bytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const filename = activeDoc.name.toLowerCase().endsWith(".pdf")
+        ? activeDoc.name
+        : `${activeDoc.name}.pdf`;
+      downloadBlob(new Blob([copy], { type: "application/pdf" }), filename);
+      showToast(`Berhasil download "${filename}"`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Gagal menyusun PDF");
+    } finally {
+      setBusyLabel(null);
     }
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const filename = activeDoc.name.toLowerCase().endsWith(".pdf")
-      ? activeDoc.name
-      : `${activeDoc.name}.pdf`;
-    downloadBlob(new Blob([copy], { type: "application/pdf" }), filename);
-    showToast(`Berhasil download "${filename}"`);
   };
 
   const handleExportDocx = async () => {
     if (!activeDoc) return;
     setBusyLabel("Mengonversi ke Word...");
     try {
-      let bytes = activeDoc.pdfBytes;
-      if (activeDoc.annotations.length > 0) {
-        bytes = await pdfEngine.applyAnnotations(activeDoc.pdfBytes, activeDoc.annotations);
-      }
+      const bytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
       const blob = await exportToDocxBlob(
         activeDoc.name.replace(/\.pdf$/i, ""),
         bytes,
@@ -863,9 +964,10 @@ export function EditPdfApp() {
     if (!activeDoc) return;
     setBusyLabel("Export Markdown...");
     try {
+      const bytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
       const md = await exportPdfToMarkdown(
         activeDoc.name.replace(/\.pdf$/i, ""),
-        activeDoc.pdfBytes,
+        bytes,
         mode === "document" ? activeDoc.richDoc : undefined
       );
       downloadBlob(
@@ -878,17 +980,36 @@ export function EditPdfApp() {
     }
   };
 
-  const handleExportPagePng = () => {
-    const dataUrl = pngExporterRef.current?.();
-    if (!dataUrl || !activeDoc) {
-      showToast("Buka mode PDF untuk export halaman menjadi PNG");
-      return;
+  const handleExportPagePng = async () => {
+    if (!activeDoc) return;
+    setBusyLabel("Merender PNG...");
+    try {
+      // Materialize all live edits first so exported PNG ALWAYS includes text edits, signatures, and drawings!
+      const bytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
+      const pdfjs = await import("pdfjs-dist");
+      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+      const safePage = Math.max(1, Math.min(currentPage, pdf.numPages));
+      const page = await pdf.getPage(safePage);
+      const viewport = page.getViewport({ scale: 2.0 });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas context unavailable");
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      await pdf.destroy();
+
+      const a = document.createElement("a");
+      a.href = canvas.toDataURL("image/png");
+      a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}-hal-${safePage}.png`;
+      a.click();
+      showToast(`Halaman ${safePage} berhasil disimpan sebagai PNG (termasuk semua editan)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Gagal export PNG");
+    } finally {
+      setBusyLabel(null);
     }
-    const a = document.createElement("a");
-    a.href = dataUrl;
-    a.download = `${activeDoc.name.replace(/\.pdf$/i, "")}-hal-${currentPage}.png`;
-    a.click();
-    showToast(`Halaman ${currentPage} berhasil disimpan sebagai PNG`);
   };
 
   const runPageOp = async (
@@ -950,10 +1071,11 @@ export function EditPdfApp() {
 
   const handleCompressPdf = async () => {
     if (!activeDoc) return;
-    const before = activeDoc.pdfBytes.byteLength;
     setBusyLabel("Mengompres PDF...");
     try {
-      const nextBytes = await pdfEngine.compressPdf(activeDoc.pdfBytes);
+      const baseBytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
+      const before = baseBytes.byteLength;
+      const nextBytes = await pdfEngine.compressPdf(baseBytes);
       const savedPct = Math.max(
         0,
         Math.round(((before - nextBytes.byteLength) / Math.max(1, before)) * 100)
@@ -963,6 +1085,7 @@ export function EditPdfApp() {
           ...doc,
           pdfBytes: nextBytes,
           size: nextBytes.byteLength,
+          annotations: [],
           updatedAt: Date.now(),
         }),
         { recordHistory: true, immediateSave: true }
@@ -982,7 +1105,10 @@ export function EditPdfApp() {
     if (selectedDocs.length < 2) return;
     setBusyLabel("Menggabungkan PDF...");
     try {
-      const merged = await pdfEngine.mergePdfs(selectedDocs.map((d) => d.pdfBytes));
+      const materialized = await Promise.all(
+        selectedDocs.map((d) => getMaterializedPdfBytes(d, false))
+      );
+      const merged = await pdfEngine.mergePdfs(materialized);
       const info = await pdfEngine.inspectPdf(merged);
       await addDocumentRecord(
         {
@@ -1012,7 +1138,8 @@ export function EditPdfApp() {
     if (!activeDoc) return;
     setBusyLabel("Mengekstrak halaman...");
     try {
-      const extracted = await pdfEngine.extractPages(activeDoc.pdfBytes, pages);
+      const baseBytes = await getMaterializedPdfBytes(activeDoc, mode === "document");
+      const extracted = await pdfEngine.extractPages(baseBytes, pages);
       const info = await pdfEngine.inspectPdf(extracted);
       await addDocumentRecord(
         {
@@ -1318,9 +1445,10 @@ export function EditPdfApp() {
         onInsertImageFile={handleInsertImageFile}
         onCommitEdits={() => void handleCommitEdits()}
         onDownloadPdf={() => void handleDownloadPdf()}
+        onPrintPdf={() => void handlePrintPdf()}
         onExportDocx={() => void handleExportDocx()}
         onExportMarkdown={() => void handleExportMarkdown()}
-        onExportPagePng={handleExportPagePng}
+        onExportPagePng={() => void handleExportPagePng()}
         onRotatePage={(deg) =>
           void runPageOp("Memutar halaman...", (b) => pdfEngine.rotatePage(b, currentPage, deg))
         }
@@ -1370,6 +1498,7 @@ export function EditPdfApp() {
                 selectedFolderId={selectedFolderId}
                 onSelectFolder={setSelectedFolderId}
                 onSelectDocument={(id) => {
+                  void workspaceStorage.flushPendingSaves();
                   setActiveDocId(id);
                   setCurrentPage(1);
                   setSelectedAnnId(null);
@@ -1538,14 +1667,36 @@ export function EditPdfApp() {
                   updatedAt: Date.now(),
                 }))
               }
+              onDuplicateAnnotation={(id) => {
+                const orig = activeDoc.annotations.find((a) => a.id === id);
+                if (!orig) return;
+                const copyId = uid("ann");
+                mutateActiveDoc(
+                  (doc) => ({
+                    ...doc,
+                    annotations: [
+                      ...doc.annotations,
+                      {
+                        ...orig,
+                        id: copyId,
+                        sourceBlockId: undefined,
+                        originalText: undefined,
+                        coverRect: undefined,
+                        x: Math.min(0.9, orig.x + 0.025),
+                        y: Math.min(0.92, orig.y + 0.03),
+                      },
+                    ],
+                    updatedAt: Date.now(),
+                  }),
+                  { recordHistory: true }
+                );
+                setSelectedAnnId(copyId);
+              }}
               onDeleteAnnotation={handleDeleteAnnotation}
               onNotify={showToast}
               onFontProfileDetected={handleFontProfileDetected}
               onRegisterApplyFontAll={(fn) => {
                 applyFontAllRef.current = fn;
-              }}
-              onRegisterPngExporter={(fn) => {
-                pngExporterRef.current = fn;
               }}
             />
           ) : (
