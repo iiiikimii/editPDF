@@ -3,6 +3,7 @@
 import React, { useRef } from "react";
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowDown,
@@ -54,6 +55,7 @@ import type {
   EditorMode,
   EditorTool,
   RibbonTab,
+  TextAlign,
 } from "@/types/editor";
 import { FONT_PRESETS, resolvePdfFamilyFromDisplay } from "@/lib/pdf/text-extractor";
 
@@ -90,7 +92,7 @@ interface TopRibbonProps {
     bold: boolean;
     italic: boolean;
     underline: boolean;
-    align: "left" | "center" | "right";
+    align: TextAlign;
     color: string;
     fillColor: string;
   };
@@ -585,6 +587,12 @@ export function TopRibbon(props: TopRibbonProps) {
                     active={props.formatState.align === "right"}
                     onClick={() => props.onFormatChange({ align: "right" })}
                     title="Rata Kanan"
+                  />
+                  <SmallIconBtn
+                    icon={AlignJustify}
+                    active={props.formatState.align === "justify"}
+                    onClick={() => props.onFormatChange({ align: "justify" })}
+                    title="Rata Kanan-Kiri (Justify)"
                   />
                   <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
                   <button

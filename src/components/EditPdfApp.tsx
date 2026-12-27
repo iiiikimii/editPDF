@@ -15,6 +15,7 @@ import type {
   RichDocumentSpec,
   SavedSignature,
   StorageStats,
+  TextAlign,
 } from "@/types/editor";
 import { workspaceStorage } from "@/lib/storage/indexeddb";
 import * as pdfEngine from "@/lib/wasm/pdf-engine";
@@ -179,7 +180,7 @@ export function EditPdfApp() {
     bold: false,
     italic: false,
     underline: false,
-    align: "left" as "left" | "center" | "right",
+    align: "left" as TextAlign,
   });
 
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
@@ -403,11 +404,20 @@ export function EditPdfApp() {
       const meaningfulEdits = doc.annotations.filter((a) => {
         if (a.kind !== "text") return true;
         if (!a.sourceBlockId && a.text.trim() === "") return false;
-        if (a.sourceBlockId && a.originalText !== undefined && a.coverRect) {
-          const sameText = a.text === a.originalText;
-          const samePos =
-            Math.abs(a.x - a.coverRect.x) < 0.004 && Math.abs(a.y - a.coverRect.y) < 0.004;
-          if (sameText && samePos && !a.underline && !a.fillColor) return false;
+        if (a.sourceBlockId && a.originalText !== undefined) {
+          const refX =
+            a.coverRects && a.coverRects.length > 0
+              ? Math.min(...a.coverRects.map((r) => r.x))
+              : a.coverRect?.x;
+          const refY =
+            a.coverRects && a.coverRects.length > 0
+              ? Math.min(...a.coverRects.map((r) => r.y))
+              : a.coverRect?.y;
+          if (refX !== undefined && refY !== undefined) {
+            const sameText = a.text === a.originalText;
+            const samePos = Math.abs(a.x - refX) < 0.004 && Math.abs(a.y - refY) < 0.004;
+            if (sameText && samePos && !a.underline && !a.fillColor) return false;
+          }
         }
         return true;
       });
@@ -1342,7 +1352,14 @@ export function EditPdfApp() {
       mutateActiveDoc((doc) => ({
         ...doc,
         annotations: doc.annotations.map((a) =>
-          a.id === selectedAnnotation.id ? { ...a, ...patch } : a
+          a.id === selectedAnnotation.id
+            ? {
+                ...a,
+                ...patch,
+                originalText: undefined,
+                ...(patch.align === "justify" ? { isParagraph: true } : {}),
+              }
+            : a
         ),
         updatedAt: Date.now(),
       }));
@@ -1682,6 +1699,7 @@ export function EditPdfApp() {
                         sourceBlockId: undefined,
                         originalText: undefined,
                         coverRect: undefined,
+                        coverRects: undefined,
                         x: Math.min(0.9, orig.x + 0.025),
                         y: Math.min(0.92, orig.y + 0.03),
                       },

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlignJustify,
   Bold,
   ChevronLeft,
   ChevronRight,
@@ -28,6 +29,7 @@ import type {
   DocumentFontProfile,
   EditorTool,
   Point,
+  TextAlign,
 } from "@/types/editor";
 import {
   analyzeDocumentFontProfile,
@@ -59,7 +61,7 @@ interface PdfCanvasEditorProps {
     bold: boolean;
     italic: boolean;
     underline: boolean;
-    align: "left" | "center" | "right";
+    align: TextAlign;
   };
   onPageChange: (page: number) => void;
   onZoomChange: (zoom: number) => void;
@@ -96,16 +98,94 @@ function isNoOpTextEdit(ann: CanvasAnnotation): boolean {
   if (ann.kind !== "text") return false;
   // Newly added text box left completely empty
   if (!ann.sourceBlockId && ann.text.trim() === "") return true;
-  // Clicked existing PDF line without changing text or moving it
-  if (ann.sourceBlockId && ann.originalText !== undefined && ann.coverRect) {
-    const sameText = ann.text === ann.originalText;
-    const samePos =
-      Math.abs(ann.x - ann.coverRect.x) < 0.004 && Math.abs(ann.y - ann.coverRect.y) < 0.004;
-    if (sameText && samePos && !ann.underline && !ann.fillColor) {
-      return true;
+  // Clicked existing PDF text/paragraph without changing text, position, or formatting
+  if (ann.sourceBlockId && ann.originalText !== undefined) {
+    const refX =
+      ann.coverRects && ann.coverRects.length > 0
+        ? Math.min(...ann.coverRects.map((r) => r.x))
+        : ann.coverRect?.x;
+    const refY =
+      ann.coverRects && ann.coverRects.length > 0
+        ? Math.min(...ann.coverRects.map((r) => r.y))
+        : ann.coverRect?.y;
+    if (refX !== undefined && refY !== undefined) {
+      const sameText = ann.text === ann.originalText;
+      const samePos = Math.abs(ann.x - refX) < 0.004 && Math.abs(ann.y - refY) < 0.004;
+      if (sameText && samePos && !ann.underline && !ann.fillColor) {
+        return true;
+      }
     }
   }
   return false;
+}
+
+/**
+ * Word-like inline paragraph editor using contentEditable so the browser natively renders
+ * true Rata Kanan-Kiri (text-align: justify), text-align-last: left, exact first-line
+ * text-indent, and exact baseline-matched line-height — with smooth zero-collision reflow.
+ */
+function ParagraphEditable({
+  value,
+  autoFocus,
+  onFocused,
+  onChange,
+  style,
+}: {
+  value: string;
+  autoFocus: boolean;
+  onFocused: () => void;
+  onChange: (next: string) => void;
+  style: React.CSSProperties;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.innerText.replace(/\r\n/g, "\n") !== value) {
+      el.textContent = value;
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } catch {
+      // ignore selection error
+    }
+    onFocused();
+  }, [autoFocus, onFocused]);
+
+  return (
+    <div
+      ref={ref}
+      contentEditable
+      suppressContentEditableWarning
+      spellCheck={false}
+      onInput={(e) => {
+        const raw = e.currentTarget.innerText.replace(/\r\n/g, "\n");
+        // Empty contentEditable often leaves a lone "\n"
+        const normalized = raw === "\n" ? "" : raw;
+        onChange(normalized);
+      }}
+      onPaste={(e) => {
+        e.preventDefault();
+        const plain = e.clipboardData.getData("text/plain");
+        document.execCommand("insertText", false, plain);
+      }}
+      style={style}
+      className="m-0 block w-full border-0 bg-transparent p-0 outline-none"
+    />
+  );
 }
 
 export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
@@ -274,9 +354,51 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         color?: string;
       }
     ): CanvasAnnotation => {
-      const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, block);
+      const sampleTarget =
+        block.isParagraph && block.lineRects && block.lineRects.length > 0
+          ? block.lineRects[0]
+          : block;
+      const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, sampleTarget);
       const x = Math.max(0, block.x);
       const y = Math.max(0, block.y);
+
+      if (block.isParagraph) {
+        const width = Math.min(1 - x - 0.005, Math.max(block.width, 0.08));
+        const height = Math.max(block.height, 0.03);
+        const rects =
+          block.lineRects && block.lineRects.length > 0
+            ? block.lineRects
+            : [{ x: block.x, y: block.y, width: block.width, height: block.height }];
+        return {
+          id: makeAnnId(),
+          page: props.currentPage,
+          kind: "text",
+          sourceBlockId: block.id,
+          originalText: override ? undefined : block.text,
+          x,
+          y,
+          width,
+          height,
+          coverRects: rects.map((r) => ({ ...r, color: bgColor })),
+          firstLineIndent: block.firstLineIndent ?? 0,
+          lineHeight: block.lineHeight ?? 1.28,
+          isParagraph: true,
+          text: override?.text ?? block.text,
+          fontFamily: override?.fontFamily ?? block.fontFamily,
+          displayFont: override?.displayFont ?? block.displayFont ?? "Arial",
+          fontSize: override?.fontSize ?? block.fontSize,
+          bold: block.bold,
+          italic: block.italic,
+          underline: false,
+          align: block.align ?? "justify",
+          color: override?.color ?? textColor,
+          fillColor: "",
+          opacity: 1,
+          strokeWidth: 1,
+          points: [],
+        };
+      }
+
       const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.025, 0.08));
       const height = Math.max(block.height, 0.018);
 
@@ -285,7 +407,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         page: props.currentPage,
         kind: "text",
         sourceBlockId: block.id,
-        originalText: block.text,
+        originalText: override ? undefined : block.text,
         x,
         y,
         width,
@@ -297,6 +419,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           height: block.height,
           color: bgColor,
         },
+        isParagraph: false,
         text: override?.text ?? block.text,
         fontFamily: override?.fontFamily ?? block.fontFamily,
         displayFont: override?.displayFont ?? block.displayFont ?? "Arial",
@@ -304,7 +427,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         bold: block.bold,
         italic: block.italic,
         underline: false,
-        align: "left",
+        align: block.align ?? "left",
         color: override?.color ?? textColor,
         fillColor: "",
         opacity: 1,
@@ -791,22 +914,32 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             </div>
           )}
 
-          {/* Tight Fixed Cover Layer: masks ONLY the exact original word bounds (NEVER grows when typing) */}
+          {/* Tight Fixed Cover Layer: masks ONLY the exact original line bounds (NEVER grows when typing) */}
           <div className="pointer-events-none absolute inset-0">
             {pageAnnotations.map((ann) => {
-              if (!ann.coverRect) return null;
+              const rects =
+                ann.coverRects && ann.coverRects.length > 0
+                  ? ann.coverRects
+                  : ann.coverRect
+                    ? [ann.coverRect]
+                    : [];
+              if (rects.length === 0) return null;
               return (
-                <div
-                  key={`${ann.id}_cover`}
-                  style={{
-                    left: `${ann.coverRect.x * 100}%`,
-                    top: `${ann.coverRect.y * 100}%`,
-                    width: `${ann.coverRect.width * 100}%`,
-                    height: `${ann.coverRect.height * 100}%`,
-                    backgroundColor: ann.coverRect.color || "#ffffff",
-                  }}
-                  className="absolute"
-                />
+                <React.Fragment key={`${ann.id}_cover`}>
+                  {rects.map((cr, idx) => (
+                    <div
+                      key={`${ann.id}_cover_${idx}`}
+                      style={{
+                        left: `${cr.x * 100}%`,
+                        top: `${cr.y * 100}%`,
+                        width: `${cr.width * 100}%`,
+                        height: `${cr.height * 100}%`,
+                        backgroundColor: cr.color || "#ffffff",
+                      }}
+                      className="absolute"
+                    />
+                  ))}
+                </React.Fragment>
               );
             })}
           </div>
@@ -916,11 +1049,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               detectedBlocks.map((block) => {
                 if (editedSourceIds.has(block.id)) return null;
                 const isSearchMatch = matchedBlockIds.has(block.id);
+                const labelInfo = block.isParagraph
+                  ? `${block.align === "justify" ? "Paragraf Rata Kanan-Kiri" : "Paragraf"} • ${block.displayFont ?? block.fontFamily} ${block.fontSize}pt`
+                  : `${block.displayFont ?? block.fontFamily} ${block.fontSize}pt`;
                 return (
                   <button
                     key={block.id}
                     type="button"
-                    title={`Klik untuk mengedit (${block.displayFont ?? block.fontFamily} ${block.fontSize}pt)`}
+                    title={`Klik untuk mengedit (${labelInfo})`}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -936,7 +1072,9 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       isSearchMatch
                         ? "border border-amber-500 bg-amber-300/40"
                         : props.showGuides
-                          ? "border-b border-dashed border-blue-400/35 bg-transparent hover:border hover:border-solid hover:border-[#2b579a]/70 hover:bg-blue-500/[0.07]"
+                          ? block.isParagraph
+                            ? "border-l-2 border-dashed border-blue-400/50 bg-transparent hover:border hover:border-solid hover:border-[#2b579a]/70 hover:bg-blue-500/[0.06]"
+                            : "border-b border-dashed border-blue-400/35 bg-transparent hover:border hover:border-solid hover:border-[#2b579a]/70 hover:bg-blue-500/[0.07]"
                           : "bg-transparent hover:bg-blue-500/[0.08]"
                     }`}
                   />
@@ -1008,9 +1146,16 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               }
 
               if (ann.kind === "text") {
-                const hasNewlines = ann.text.includes("\n");
+                const isParaMode = Boolean(ann.isParagraph || ann.text.includes("\n"));
                 const fontPx = ann.fontSize * props.zoom * BASE_PDF_SCALE;
                 const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont);
+                const paraLineHeight = ann.lineHeight ?? 1.28;
+                const firstIndentPx = (ann.firstLineIndent ?? 0) * canvasSize.width;
+                // Compensate CSS half-leading so Line 1 sits pixel-for-pixel on the original PDF baseline
+                const topOffsetPx = Math.max(0, ((paraLineHeight - 1) / 2 - 0.08) * fontPx);
+                const hasCover = Boolean(
+                  ann.coverRect || (ann.coverRects && ann.coverRects.length > 0)
+                );
                 // Place floating Word Mini Toolbar below the box if the text is near the top edge
                 const toolbarBelow = ann.y < 0.08;
 
@@ -1018,13 +1163,18 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   <div
                     key={ann.id}
                     style={{
-                      ...style,
+                      left: style.left,
+                      top: style.top,
+                      width: style.width,
+                      ...(isParaMode
+                        ? { minHeight: style.height, height: "auto" }
+                        : { height: style.height }),
                       backgroundColor: ann.fillColor || "transparent",
                       opacity: ann.opacity,
                     }}
                     onPointerDown={(e) => {
-                      const tag = (e.target as HTMLElement).tagName;
-                      if (tag === "TEXTAREA" || tag === "INPUT") {
+                      const el = e.target as HTMLElement;
+                      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable) {
                         e.stopPropagation();
                         selectWithCleanup(ann.id);
                         return;
@@ -1059,6 +1209,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           title="Perkecil font"
                           onClick={() =>
                             props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
                               fontSize: Math.max(7, Math.round((ann.fontSize - 1) * 2) / 2),
                             })
                           }
@@ -1074,6 +1225,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           title="Perbesar font"
                           onClick={() =>
                             props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
                               fontSize: Math.min(72, Math.round((ann.fontSize + 1) * 2) / 2),
                             })
                           }
@@ -1087,7 +1239,12 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                         <button
                           type="button"
                           title="Bold (Ctrl+B)"
-                          onClick={() => props.onUpdateAnnotation(ann.id, { bold: !ann.bold })}
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
+                              bold: !ann.bold,
+                            })
+                          }
                           className={`rounded p-1 ${
                             ann.bold
                               ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
@@ -1099,7 +1256,12 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                         <button
                           type="button"
                           title="Italic (Ctrl+I)"
-                          onClick={() => props.onUpdateAnnotation(ann.id, { italic: !ann.italic })}
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
+                              italic: !ann.italic,
+                            })
+                          }
                           className={`rounded p-1 ${
                             ann.italic
                               ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
@@ -1112,7 +1274,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           type="button"
                           title="Underline (Ctrl+U)"
                           onClick={() =>
-                            props.onUpdateAnnotation(ann.id, { underline: !ann.underline })
+                            props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
+                              underline: !ann.underline,
+                            })
                           }
                           className={`rounded p-1 ${
                             ann.underline
@@ -1123,6 +1288,25 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           <Underline className="h-3 w-3" />
                         </button>
 
+                        <button
+                          type="button"
+                          title="Rata Kanan-Kiri (Justify)"
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, {
+                              originalText: undefined,
+                              align: ann.align === "justify" ? "left" : "justify",
+                              isParagraph: true,
+                            })
+                          }
+                          className={`rounded p-1 ${
+                            ann.align === "justify"
+                              ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                              : "hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <AlignJustify className="h-3 w-3" />
+                        </button>
+
                         <span className="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
 
                         {MINI_COLORS.map((hex) => (
@@ -1130,7 +1314,12 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                             key={hex}
                             type="button"
                             title={`Ubah warna ke ${hex}`}
-                            onClick={() => props.onUpdateAnnotation(ann.id, { color: hex })}
+                            onClick={() =>
+                              props.onUpdateAnnotation(ann.id, {
+                                originalText: undefined,
+                                color: hex,
+                              })
+                            }
                             className={`h-3.5 w-3.5 rounded-full border ${
                               ann.color.toLowerCase() === hex
                                 ? "ring-1 ring-[#2b579a] ring-offset-1"
@@ -1155,13 +1344,16 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           <button
                             type="button"
                             title={
-                              ann.coverRect
+                              hasCover
                                 ? "Hilangkan penutup teks asli (jadikan teks transparan saja)"
                                 : "Tutup teks asli di belakangnya"
                             }
                             onClick={() => {
-                              if (ann.coverRect) {
-                                props.onUpdateAnnotation(ann.id, { coverRect: undefined });
+                              if (hasCover) {
+                                props.onUpdateAnnotation(ann.id, {
+                                  coverRect: undefined,
+                                  coverRects: undefined,
+                                });
                               } else {
                                 props.onUpdateAnnotation(ann.id, {
                                   coverRect: {
@@ -1175,7 +1367,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                               }
                             }}
                             className={`rounded p-1 ${
-                              ann.coverRect
+                              hasCover
                                 ? "text-[#2b579a] hover:bg-blue-50"
                                 : "text-slate-400 hover:bg-slate-100"
                             }`}
@@ -1203,8 +1395,8 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       </div>
                     )}
 
-                    {/* Free Inline Text Input (horizontal expand only; Shift+Enter for multi-line) */}
-                    {!hasNewlines ? (
+                    {/* Single-line crisp inline input OR True Reflowing Justified Paragraph Editor */}
+                    {!isParaMode ? (
                       <input
                         type="text"
                         autoFocus={focusId === ann.id}
@@ -1234,6 +1426,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                             e.preventDefault();
                             props.onUpdateAnnotation(ann.id, {
                               text: `${ann.text}\n`,
+                              isParagraph: true,
                               height: Math.min(1 - ann.y, ann.height * 2),
                             });
                           } else if (e.key === "Enter") {
@@ -1254,11 +1447,13 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                         className="m-0 block h-full w-full border-0 bg-transparent p-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
                       />
                     ) : (
-                      <textarea
-                        autoFocus={focusId === ann.id}
-                        onFocus={() => setFocusId(null)}
+                      <ParagraphEditable
                         value={ann.text}
-                        onChange={(e) => props.onUpdateAnnotation(ann.id, { text: e.target.value })}
+                        autoFocus={focusId === ann.id}
+                        onFocused={() => setFocusId(null)}
+                        onChange={(nextText) =>
+                          props.onUpdateAnnotation(ann.id, { text: nextText })
+                        }
                         style={{
                           fontFamily: cssFont,
                           fontSize: `${fontPx}px`,
@@ -1266,10 +1461,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           fontStyle: ann.italic ? "italic" : "normal",
                           textDecoration: ann.underline ? "underline" : "none",
                           textAlign: ann.align ?? "left",
+                          textAlignLast: ann.align === "justify" ? "left" : undefined,
+                          textIndent: firstIndentPx > 0.5 ? `${firstIndentPx.toFixed(1)}px` : undefined,
                           color: ann.color,
-                          lineHeight: 1.15,
+                          lineHeight: paraLineHeight,
+                          marginTop: topOffsetPx > 0.4 ? `-${topOffsetPx.toFixed(1)}px` : undefined,
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
                         }}
-                        className="m-0 block h-full w-full resize-none overflow-hidden border-0 bg-transparent p-0 outline-none"
                       />
                     )}
 
