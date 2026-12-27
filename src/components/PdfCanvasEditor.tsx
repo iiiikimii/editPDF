@@ -2,9 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bold,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eye,
+  GripVertical,
+  Italic,
   Layers,
   Maximize2,
   MessageSquare,
@@ -12,6 +16,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Underline,
   X,
   ZoomIn,
   ZoomOut,
@@ -62,6 +67,7 @@ interface PdfCanvasEditorProps {
   onAddAnnotation: (ann: CanvasAnnotation) => void;
   onBatchAddAnnotations: (anns: CanvasAnnotation[]) => void;
   onUpdateAnnotation: (id: string, patch: Partial<CanvasAnnotation>) => void;
+  onDuplicateAnnotation: (id: string) => void;
   onDeleteAnnotation: (id: string) => void;
   onNotify: (msg: string) => void;
   onFontProfileDetected?: (profile: DocumentFontProfile | null) => void;
@@ -73,13 +79,33 @@ interface PdfCanvasEditorProps {
       color?: string;
     }) => void
   ) => void;
-  onRegisterPngExporter?: (fn: () => string | null) => void;
 }
 
 const BASE_PDF_SCALE = 1.28;
+const MINI_COLORS = ["#0f172a", "#2b579a", "#dc2626", "#0d9488"];
 
 function makeAnnId(): string {
   return `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Checks whether an edited PDF text annotation was clicked without any actual change
+ * (same text, same position, same formatting) so we can cleanly discard accidental clicks.
+ */
+function isNoOpTextEdit(ann: CanvasAnnotation): boolean {
+  if (ann.kind !== "text") return false;
+  // Newly added text box left completely empty
+  if (!ann.sourceBlockId && ann.text.trim() === "") return true;
+  // Clicked existing PDF line without changing text or moving it
+  if (ann.sourceBlockId && ann.originalText !== undefined && ann.coverRect) {
+    const sameText = ann.text === ann.originalText;
+    const samePos =
+      Math.abs(ann.x - ann.coverRect.x) < 0.004 && Math.abs(ann.y - ann.coverRect.y) < 0.004;
+    if (sameText && samePos && !ann.underline && !ann.fillColor) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
@@ -100,7 +126,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const [draftAnn, setDraftAnn] = useState<CanvasAnnotation | null>(null);
   const dragStateRef = useRef<{
-    mode: "draw" | "move" | "resize";
+    mode: "draw" | "move" | "resize" | "resize-x";
     id?: string;
     startNorm: Point;
     origRect?: { x: number; y: number; width: number; height: number };
@@ -110,13 +136,19 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     setPageInput(String(props.currentPage));
   }, [props.currentPage]);
 
-  useEffect(() => {
-    if (!props.onRegisterPngExporter) return;
-    props.onRegisterPngExporter(() => {
-      const c = canvasRef.current;
-      return c ? c.toDataURL("image/png") : null;
-    });
-  }, [props]);
+  // Cleanly deselect & discard empty/no-op text edits when switching selection
+  const selectWithCleanup = useCallback(
+    (nextId: string | null) => {
+      if (props.selectedId && props.selectedId !== nextId) {
+        const prev = props.annotations.find((a) => a.id === props.selectedId);
+        if (prev && isNoOpTextEdit(prev)) {
+          props.onDeleteAnnotation(prev.id);
+        }
+      }
+      props.onSelectAnnotation(nextId);
+    },
+    [props]
+  );
 
   // Render active PDF page AND extract directly editable existing text blocks + document font profile
   useEffect(() => {
@@ -170,7 +202,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         const task = page.render({ canvasContext: ctx, viewport });
         renderTask = task;
 
-        // Wait for render to finish FIRST so PDF.js populates `page.commonObjs` with real font names!
         await task.promise;
         if (cancelled) return;
         const extracted = await extractDetectedTextBlocks(pdfjs, page, safePage);
@@ -232,14 +263,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [pageAnnotations]
   );
 
-  /**
-   * Builds a transparent, single-line editable text box preserving the uploaded PDF's
-   * EXACT embedded font (`pdfFontId`) and exact sampled color.
-   * Crucially:
-   * - `fillColor` is "" (100% transparent!) so widening the text box NEVER drags a growing white rectangle!
-   * - `coverRect` is strictly locked to the original glyphs only (never expands when typing)
-   *   and can be toggled off anytime with 1 click.
-   */
   const buildAnnotationFromDetected = useCallback(
     (
       block: DetectedTextBlock,
@@ -254,7 +277,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, block);
       const x = Math.max(0, block.x);
       const y = Math.max(0, block.y);
-      const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.02, 0.08));
+      const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.025, 0.08));
       const height = Math.max(block.height, 0.018);
 
       return {
@@ -262,11 +285,11 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         page: props.currentPage,
         kind: "text",
         sourceBlockId: block.id,
+        originalText: block.text,
         x,
         y,
         width,
         height,
-        // Fixed cover ONLY over the exact original characters (never grows when typing!)
         coverRect: {
           x: block.x,
           y: block.y,
@@ -276,7 +299,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         },
         text: override?.text ?? block.text,
         fontFamily: override?.fontFamily ?? block.fontFamily,
-        // Use the accurately detected font from the uploaded PDF (e.g. Times New Roman, Calibri, Arial, Courier New)
         displayFont: override?.displayFont ?? block.displayFont ?? "Arial",
         fontSize: override?.fontSize ?? block.fontSize,
         bold: block.bold,
@@ -284,7 +306,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         underline: false,
         align: "left",
         color: override?.color ?? textColor,
-        // Transparent text box — NEVER creates a growing white background!
         fillColor: "",
         opacity: 1,
         strokeWidth: 1,
@@ -294,7 +315,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [props.currentPage]
   );
 
-  // Register "Terapkan ke Semua Teks" callback for the Word Ribbon
+  // Register "Terapkan ke Semua Teks" callback
   useEffect(() => {
     if (!props.onRegisterApplyFontAll) return;
     props.onRegisterApplyFontAll(({ fontFamily, displayFont, fontSize, color }) => {
@@ -347,13 +368,19 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   ]);
 
   const activateDetectedTextBlock = (block: DetectedTextBlock) => {
+    if (props.selectedId) {
+      const prev = props.annotations.find((a) => a.id === props.selectedId);
+      if (prev && isNoOpTextEdit(prev)) {
+        props.onDeleteAnnotation(prev.id);
+      }
+    }
     const ann = buildAnnotationFromDetected(block);
     props.onAddAnnotation(ann);
     props.onSelectAnnotation(ann.id);
     setFocusId(ann.id);
   };
 
-  // Find & Replace across the active page
+  // Find & Replace
   const matchedBlockIds = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
     if (!q) return new Set<string>();
@@ -400,10 +427,16 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   };
 
   const spawnNewTextAt = (pt: Point) => {
+    if (props.selectedId) {
+      const prev = props.annotations.find((a) => a.id === props.selectedId);
+      if (prev && isNoOpTextEdit(prev)) {
+        props.onDeleteAnnotation(prev.id);
+      }
+    }
     const id = makeAnnId();
     const lineHeightNorm = Math.max(
       0.022,
-      (props.toolDefaults.fontSize * BASE_PDF_SCALE * props.zoom * 1.25) /
+      (props.toolDefaults.fontSize * BASE_PDF_SCALE * props.zoom * 1.24) /
         Math.max(1, canvasSize.height)
     );
     props.onAddAnnotation({
@@ -423,7 +456,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       underline: props.toolDefaults.underline,
       align: props.toolDefaults.align,
       color: props.toolDefaults.color,
-      // Transparent by default! User can optionally enable white background if needed
       fillColor: props.toolDefaults.fillColor,
       opacity: 1,
       strokeWidth: 1,
@@ -438,7 +470,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     const pt = toNorm(e.clientX, e.clientY);
 
     if (props.activeTool === "select" || props.activeTool === "edit-pdf") {
-      props.onSelectAnnotation(null);
+      selectWithCleanup(null);
       return;
     }
 
@@ -468,7 +500,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         strokeWidth: 1,
         points: [],
       });
-      props.onSelectAnnotation(id);
+      selectWithCleanup(id);
       return;
     }
 
@@ -564,6 +596,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       return;
     }
 
+    if (drag.mode === "resize-x" && drag.id && drag.origRect) {
+      const dx = pt.x - drag.startNorm.x;
+      props.onUpdateAnnotation(drag.id, {
+        width: Math.max(0.03, Math.min(1 - drag.origRect.x, drag.origRect.width + dx)),
+      });
+      return;
+    }
+
     if (drag.mode === "resize" && drag.id && drag.origRect) {
       const dx = pt.x - drag.startNorm.x;
       const dy = pt.y - drag.startNorm.y;
@@ -592,7 +632,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const startMove = (e: React.PointerEvent, ann: CanvasAnnotation) => {
     e.stopPropagation();
-    props.onSelectAnnotation(ann.id);
+    selectWithCleanup(ann.id);
     if (ann.kind === "freehand") return;
     overlayRef.current?.setPointerCapture(e.pointerId);
     dragStateRef.current = {
@@ -603,11 +643,15 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     };
   };
 
-  const startResize = (e: React.PointerEvent, ann: CanvasAnnotation) => {
+  const startResize = (
+    e: React.PointerEvent,
+    ann: CanvasAnnotation,
+    axis: "both" | "x" = "both"
+  ) => {
     e.stopPropagation();
     overlayRef.current?.setPointerCapture(e.pointerId);
     dragStateRef.current = {
-      mode: "resize",
+      mode: axis === "x" ? "resize-x" : "resize",
       id: ann.id,
       startNorm: toNorm(e.clientX, e.clientY),
       origRect: { x: ann.x, y: ann.y, width: ann.width, height: ann.height },
@@ -625,6 +669,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const renderAnnotations = [...pageAnnotations, ...(draftAnn ? [draftAnn] : [])];
   const showDirectTextTargets = props.activeTool === "edit-pdf" || props.activeTool === "select";
+
+  const selectedVectorAnn = pageAnnotations.find(
+    (a) => a.id === props.selectedId && (a.kind === "freehand" || a.kind === "line")
+  );
 
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a]">
@@ -676,12 +724,27 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         </div>
       )}
 
+      {/* Quick Delete Banner when a Freehand Stroke or Line is selected */}
+      {selectedVectorAnn && (
+        <div className="z-20 flex items-center justify-center gap-3 border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-xs text-[#1b5ebe] dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-200">
+          <span>
+            {selectedVectorAnn.kind === "freehand" ? "Coretan bebas" : "Garis"} dipilih
+          </span>
+          <button
+            type="button"
+            onClick={() => props.onDeleteAnnotation(selectedVectorAnn.id)}
+            className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-700"
+          >
+            <Trash2 className="h-3 w-3" /> Hapus
+          </button>
+        </div>
+      )}
+
       {/* Helpful notice for scanned / image-only PDFs */}
       {!rendering && detectedBlocks.length === 0 && !renderError && (
         <div className="flex items-center justify-center border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-          Halaman ini kosong atau berupa gambar/scan. Gunakan <strong>Tambah Teks</strong>,{" "}
-          <strong>Hapus Area</strong>, atau <strong>Koleksi TTD</strong> di toolbar atas untuk
-          mengeditnya.
+          Halaman ini kosong atau berupa gambar/scan. Double-klik area mana saja untuk mengetik
+          teks, atau gunakan <strong>Hapus Area</strong> / <strong>Koleksi TTD</strong> di atas.
         </div>
       )}
 
@@ -728,7 +791,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             </div>
           )}
 
-          {/* Tight Fixed Cover Layer: ONLY masks the exact original word bounds (NEVER grows when typing!) */}
+          {/* Tight Fixed Cover Layer: masks ONLY the exact original word bounds (NEVER grows when typing) */}
           <div className="pointer-events-none absolute inset-0">
             {pageAnnotations.map((ann) => {
               if (!ann.coverRect) return null;
@@ -748,53 +811,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             })}
           </div>
 
-          {/* SVG Vector Layer (Freehand & Lines) */}
-          <svg
-            className="pointer-events-none absolute inset-0 h-full w-full"
-            viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
-          >
-            {renderAnnotations.map((ann) => {
-              if (ann.kind === "freehand" && ann.points.length >= 2) {
-                const d = ann.points
-                  .map(
-                    (pt, i) =>
-                      `${i === 0 ? "M" : "L"} ${(pt.x * canvasSize.width).toFixed(1)} ${(
-                        pt.y * canvasSize.height
-                      ).toFixed(1)}`
-                  )
-                  .join(" ");
-                return (
-                  <path
-                    key={ann.id}
-                    d={d}
-                    fill="none"
-                    stroke={ann.color}
-                    strokeWidth={ann.strokeWidth * props.zoom}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity={ann.opacity}
-                  />
-                );
-              }
-              if (ann.kind === "line") {
-                return (
-                  <line
-                    key={ann.id}
-                    x1={ann.x * canvasSize.width}
-                    y1={ann.y * canvasSize.height}
-                    x2={(ann.x + ann.width) * canvasSize.width}
-                    y2={(ann.y + ann.height) * canvasSize.height}
-                    stroke={ann.color}
-                    strokeWidth={ann.strokeWidth * props.zoom}
-                    strokeLinecap="round"
-                    opacity={ann.opacity}
-                  />
-                );
-              }
-              return null;
-            })}
-          </svg>
-
           {/* Interactive Overlay Layer */}
           <div
             ref={overlayRef}
@@ -810,7 +826,92 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   : "cursor-crosshair"
             }`}
           >
-            {/* Clickable Existing Text Layer — calm subtle underline guide, highlights softly on hover */}
+            {/* SVG Vector Layer (Freehand & Lines — now selectable for deletion!) */}
+            <svg
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
+            >
+              {renderAnnotations.map((ann) => {
+                const isSelected = ann.id === props.selectedId;
+                if (ann.kind === "freehand" && ann.points.length >= 2) {
+                  const d = ann.points
+                    .map(
+                      (pt, i) =>
+                        `${i === 0 ? "M" : "L"} ${(pt.x * canvasSize.width).toFixed(1)} ${(
+                          pt.y * canvasSize.height
+                        ).toFixed(1)}`
+                    )
+                    .join(" ");
+                  return (
+                    <g key={ann.id}>
+                      {/* Invisible wider click hit-area */}
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={Math.max(12, ann.strokeWidth * props.zoom + 8)}
+                        className={showDirectTextTargets ? "pointer-events-auto cursor-pointer" : ""}
+                        onPointerDown={(e) => {
+                          if (!showDirectTextTargets) return;
+                          e.stopPropagation();
+                          selectWithCleanup(ann.id);
+                        }}
+                      />
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={isSelected ? "#2b579a" : ann.color}
+                        strokeWidth={
+                          (ann.strokeWidth + (isSelected ? 1.5 : 0)) * props.zoom
+                        }
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={ann.opacity}
+                      />
+                    </g>
+                  );
+                }
+                if (ann.kind === "line") {
+                  const x1 = ann.x * canvasSize.width;
+                  const y1 = ann.y * canvasSize.height;
+                  const x2 = (ann.x + ann.width) * canvasSize.width;
+                  const y2 = (ann.y + ann.height) * canvasSize.height;
+                  return (
+                    <g key={ann.id}>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="transparent"
+                        strokeWidth={14}
+                        className={showDirectTextTargets ? "pointer-events-auto cursor-pointer" : ""}
+                        onPointerDown={(e) => {
+                          if (!showDirectTextTargets) return;
+                          e.stopPropagation();
+                          selectWithCleanup(ann.id);
+                        }}
+                      />
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke={isSelected ? "#2b579a" : ann.color}
+                        strokeWidth={
+                          (ann.strokeWidth + (isSelected ? 1.5 : 0)) * props.zoom
+                        }
+                        strokeLinecap="round"
+                        opacity={ann.opacity}
+                      />
+                    </g>
+                  );
+                }
+                return null;
+              })}
+            </svg>
+
+            {/* Clickable Existing Text Layer */}
             {showDirectTextTargets &&
               detectedBlocks.map((block) => {
                 if (editedSourceIds.has(block.id)) return null;
@@ -819,7 +920,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   <button
                     key={block.id}
                     type="button"
-                    title="Klik untuk mengedit teks ini (mempertahankan font asli file)"
+                    title={`Klik untuk mengedit (${block.displayFont ?? block.fontFamily} ${block.fontSize}pt)`}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -910,13 +1011,14 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                 const hasNewlines = ann.text.includes("\n");
                 const fontPx = ann.fontSize * props.zoom * BASE_PDF_SCALE;
                 const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont);
+                // Place floating Word Mini Toolbar below the box if the text is near the top edge
+                const toolbarBelow = ann.y < 0.08;
 
                 return (
                   <div
                     key={ann.id}
                     style={{
                       ...style,
-                      // 100% transparent unless user explicitly enables optional fillColor!
                       backgroundColor: ann.fillColor || "transparent",
                       opacity: ann.opacity,
                     }}
@@ -924,61 +1026,164 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       const tag = (e.target as HTMLElement).tagName;
                       if (tag === "TEXTAREA" || tag === "INPUT") {
                         e.stopPropagation();
-                        props.onSelectAnnotation(ann.id);
+                        selectWithCleanup(ann.id);
                         return;
                       }
                       startMove(e, ann);
                     }}
                     className={`group absolute rounded-[2px] ${
                       isSelected
-                        ? "z-20 ring-1 ring-[#2b579a]/80"
-                        : "z-10 hover:ring-1 hover:ring-blue-400/60"
+                        ? "z-20 ring-1 ring-[#2b579a]"
+                        : "z-10 hover:ring-1 hover:ring-blue-400/70"
                     }`}
                   >
+                    {/* Microsoft Word / Adobe Acrobat Floating Mini Formatting Toolbar */}
                     {isSelected && (
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-md bg-[#2b579a]/95 px-1.5 py-0.5 text-[10px] font-medium text-white shadow whitespace-nowrap"
+                        className={`absolute left-0 z-30 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-1 py-0.5 text-[10px] text-slate-700 shadow-lg whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 ${
+                          toolbarBelow ? "top-[calc(100%+6px)]" : "-top-9"
+                        }`}
                       >
-                        <span
+                        <button
+                          type="button"
+                          title="Tarik untuk memindahkan posisi teks bebas"
                           onPointerDown={(e) => startMove(e, ann)}
-                          className="cursor-move px-0.5 select-none"
+                          className="flex cursor-move items-center rounded px-1 py-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
-                          Geser
+                          <GripVertical className="h-3 w-3" />
+                        </button>
+
+                        <button
+                          type="button"
+                          title="Perkecil font"
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, {
+                              fontSize: Math.max(7, Math.round((ann.fontSize - 1) * 2) / 2),
+                            })
+                          }
+                          className="rounded px-1 py-0.5 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          A-
+                        </button>
+                        <span className="min-w-[20px] text-center font-semibold tabular-nums text-slate-500">
+                          {Math.round(ann.fontSize)}
                         </span>
+                        <button
+                          type="button"
+                          title="Perbesar font"
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, {
+                              fontSize: Math.min(72, Math.round((ann.fontSize + 1) * 2) / 2),
+                            })
+                          }
+                          className="rounded px-1 py-0.5 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          A+
+                        </button>
+
+                        <span className="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
+
+                        <button
+                          type="button"
+                          title="Bold (Ctrl+B)"
+                          onClick={() => props.onUpdateAnnotation(ann.id, { bold: !ann.bold })}
+                          className={`rounded p-1 ${
+                            ann.bold
+                              ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                              : "hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <Bold className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Italic (Ctrl+I)"
+                          onClick={() => props.onUpdateAnnotation(ann.id, { italic: !ann.italic })}
+                          className={`rounded p-1 ${
+                            ann.italic
+                              ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                              : "hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <Italic className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Underline (Ctrl+U)"
+                          onClick={() =>
+                            props.onUpdateAnnotation(ann.id, { underline: !ann.underline })
+                          }
+                          className={`rounded p-1 ${
+                            ann.underline
+                              ? "bg-blue-100 text-[#1b5ebe] dark:bg-blue-500/25"
+                              : "hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <Underline className="h-3 w-3" />
+                        </button>
+
+                        <span className="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
+
+                        {MINI_COLORS.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            title={`Ubah warna ke ${hex}`}
+                            onClick={() => props.onUpdateAnnotation(ann.id, { color: hex })}
+                            className={`h-3.5 w-3.5 rounded-full border ${
+                              ann.color.toLowerCase() === hex
+                                ? "ring-1 ring-[#2b579a] ring-offset-1"
+                                : "border-slate-300"
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+
+                        <span className="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
+
+                        <button
+                          type="button"
+                          title="Duplikasi teks ini"
+                          onClick={() => props.onDuplicateAnnotation(ann.id)}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+
                         {ann.sourceBlockId && (
-                          <>
-                            <span className="text-white/35">|</span>
-                            <button
-                              type="button"
-                              title={
-                                ann.coverRect
-                                  ? "Hilangkan penutup teks asli (jadikan teks transparan saja)"
-                                  : "Tutup teks asli di belakangnya"
+                          <button
+                            type="button"
+                            title={
+                              ann.coverRect
+                                ? "Hilangkan penutup teks asli (jadikan teks transparan saja)"
+                                : "Tutup teks asli di belakangnya"
+                            }
+                            onClick={() => {
+                              if (ann.coverRect) {
+                                props.onUpdateAnnotation(ann.id, { coverRect: undefined });
+                              } else {
+                                props.onUpdateAnnotation(ann.id, {
+                                  coverRect: {
+                                    x: ann.x,
+                                    y: ann.y,
+                                    width: ann.width,
+                                    height: ann.height,
+                                    color: "#ffffff",
+                                  },
+                                });
                               }
-                              onClick={() => {
-                                if (ann.coverRect) {
-                                  props.onUpdateAnnotation(ann.id, { coverRect: undefined });
-                                } else {
-                                  props.onUpdateAnnotation(ann.id, {
-                                    coverRect: {
-                                      x: ann.x,
-                                      y: ann.y,
-                                      width: ann.width,
-                                      height: ann.height,
-                                      color: "#ffffff",
-                                    },
-                                  });
-                                }
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded px-1 hover:bg-white/20"
-                            >
-                              <Layers className="h-2.5 w-2.5" />
-                              {ann.coverRect ? "Tutup: Ya" : "Tutup: Tidak"}
-                            </button>
-                          </>
+                            }}
+                            className={`rounded p-1 ${
+                              ann.coverRect
+                                ? "text-[#2b579a] hover:bg-blue-50"
+                                : "text-slate-400 hover:bg-slate-100"
+                            }`}
+                          >
+                            <Layers className="h-3 w-3" />
+                          </button>
                         )}
-                        <span className="text-white/35">|</span>
+
                         <button
                           type="button"
                           title={
@@ -987,29 +1192,25 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                               : "Hapus kotak teks ini"
                           }
                           onClick={() => props.onDeleteAnnotation(ann.id)}
-                          className="inline-flex items-center gap-0.5 rounded px-1 hover:bg-white/20"
+                          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/20"
                         >
                           {ann.sourceBlockId ? (
-                            <>
-                              <RotateCcw className="h-2.5 w-2.5" /> Asli
-                            </>
+                            <RotateCcw className="h-3 w-3" />
                           ) : (
-                            <>
-                              <Trash2 className="h-2.5 w-2.5" /> Hapus
-                            </>
+                            <Trash2 className="h-3 w-3" />
                           )}
                         </button>
                       </div>
                     )}
 
-                    {/* Pure transparent inline text input — expands horizontally without any white box! */}
+                    {/* Free Inline Text Input (horizontal expand only; Shift+Enter for multi-line) */}
                     {!hasNewlines ? (
                       <input
                         type="text"
                         autoFocus={focusId === ann.id}
                         onFocus={() => setFocusId(null)}
                         value={ann.text}
-                        placeholder="Ketik teks..."
+                        placeholder="Ketik teks di sini..."
                         onChange={(e) => {
                           const val = e.target.value;
                           const measuredPx = measureInlineTextWidthPx(
@@ -1037,7 +1238,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                             });
                           } else if (e.key === "Enter") {
                             e.preventDefault();
-                            props.onSelectAnnotation(null);
+                            selectWithCleanup(null);
                           }
                         }}
                         style={{
@@ -1050,7 +1251,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           color: ann.color,
                           lineHeight: `${Math.round(fontPx * 1.14)}px`,
                         }}
-                        className="block h-full w-full border-0 bg-transparent p-0 m-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
+                        className="m-0 block h-full w-full border-0 bg-transparent p-0 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
                       />
                     ) : (
                       <textarea
@@ -1068,16 +1269,24 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                           color: ann.color,
                           lineHeight: 1.15,
                         }}
-                        className="h-full w-full resize-none overflow-hidden bg-transparent px-0 outline-none"
+                        className="m-0 block h-full w-full resize-none overflow-hidden border-0 bg-transparent p-0 outline-none"
                       />
                     )}
 
+                    {/* Free Resize Handles: Right-edge (width only) + Bottom-right corner (both) */}
                     {isSelected && (
-                      <div
-                        onPointerDown={(e) => startResize(e, ann)}
-                        title="Tarik untuk mengubah ukuran kotak"
-                        className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
-                      />
+                      <>
+                        <div
+                          onPointerDown={(e) => startResize(e, ann, "x")}
+                          title="Tarik ke samping untuk melebarkan kotak teks"
+                          className="absolute top-1/2 -right-1 h-3 w-1.5 -translate-y-1/2 cursor-ew-resize rounded-full bg-[#2b579a]"
+                        />
+                        <div
+                          onPointerDown={(e) => startResize(e, ann, "both")}
+                          title="Tarik untuk mengubah lebar & tinggi bebas"
+                          className="absolute -right-1.5 -bottom-1.5 h-2.5 w-2.5 cursor-nwse-resize rounded-full border border-white bg-[#2b579a] shadow"
+                        />
+                      </>
                     )}
                   </div>
                 );
@@ -1205,7 +1414,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         </div>
 
         <div className="hidden truncate px-3 text-slate-400 lg:block">
-          Teks editan transparan &amp; mengikuti font asli file • Enter untuk selesai
+          Klik teks untuk edit • Double-klik ruang kosong untuk tulis bebas • Panah keyboard untuk geser presisi
         </div>
 
         <div className="flex items-center gap-1.5">
