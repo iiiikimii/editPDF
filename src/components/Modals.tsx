@@ -2,43 +2,234 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BookmarkCheck,
   Check,
   Eraser,
+  FilePlus,
   FilePlus2,
+  FileText,
+  Image as ImageIcon,
   Layers,
   PenTool,
   Scissors,
   Stamp,
+  Trash2,
   Type,
   Upload,
   X,
 } from "lucide-react";
 
-import type { DocumentRecord } from "@/types/editor";
+import type { DocumentRecord, SavedSignature } from "@/types/editor";
 import { imageToJpegPayload } from "@/lib/converters/office";
 
 /* -------------------------------------------------------------------------- */
-/* Studio Tanda Tangan                                                        */
+/* Spacious Responsive Document Upload & Quick-Start Modal                    */
+/* -------------------------------------------------------------------------- */
+
+interface UploadDocumentModalProps {
+  open: boolean;
+  onClose: () => void;
+  onUploadFiles: (files: FileList | null) => void;
+  onNewWordDoc: () => void;
+  onNewBlankPdf: () => void;
+}
+
+export function UploadDocumentModal({
+  open,
+  onClose,
+  onUploadFiles,
+  onNewWordDoc,
+  onNewBlankPdf,
+}: UploadDocumentModalProps) {
+  const [dragActive, setDragActive] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  if (!open) return null;
+
+  const handleFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    onUploadFiles(files);
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:p-6"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 bg-[#2b579a] px-5 py-4 text-white dark:border-slate-800 dark:bg-[#1a365d]">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15">
+              <Upload className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold sm:text-base">Upload atau Buat Dokumen</h3>
+              <p className="text-xs text-white/80">
+                Upload PDF, Word (.docx), Gambar, atau Markdown — diproses lokal &amp; cepat
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-white/80 hover:bg-white/15 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-5 p-4 sm:p-6">
+          {/* Spacious Responsive Dropzone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              handleFiles(e.dataTransfer.files);
+            }}
+            onClick={() => inputRef.current?.click()}
+            className={`flex min-h-[190px] cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed px-6 py-8 text-center transition sm:min-h-[220px] ${
+              dragActive
+                ? "scale-[1.01] border-[#2b579a] bg-blue-50 dark:bg-blue-500/15"
+                : "border-slate-300 bg-slate-50/80 hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-950/60"
+            }`}
+          >
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-100 text-[#2b579a] shadow-xs dark:bg-blue-500/20 dark:text-blue-300">
+              <Upload className="h-7 w-7" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-800 sm:text-base dark:text-slate-100">
+                Tarik &amp; lepaskan file ke sini, atau klik untuk memilih
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Bisa upload beberapa file sekaligus • Teks &amp; font PDF langsung bisa diedit
+              </p>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+              {["PDF (.pdf)", "Word (.docx)", "Gambar (PNG/JPG)", "Markdown (.md)"].map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+            <input
+              ref={inputRef}
+              type="file"
+              multiple
+              accept=".pdf,.docx,.md,.markdown,.txt,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+          </div>
+
+          {/* Quick-Create Cards */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => {
+                onNewWordDoc();
+                onClose();
+              }}
+              className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-950 dark:hover:border-blue-500/50"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#2b579a] dark:bg-blue-500/15 dark:text-blue-400">
+                <FileText className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-800 sm:text-sm dark:text-slate-100">
+                  Dokumen Baru ala Word
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Ketik bebas lalu simpan ke PDF atau .docx
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onNewBlankPdf();
+                onClose();
+              }}
+              className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-950 dark:hover:border-blue-500/50"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-400">
+                <FilePlus className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-800 sm:text-sm dark:text-slate-100">
+                  Kertas PDF Kosong (A4)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Tambahkan teks, gambar, atau tanda tangan
+                </p>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Studio Tanda Tangan + Koleksi Tersimpan (Terpisah dari Dokumen)            */
 /* -------------------------------------------------------------------------- */
 
 interface SignatureModalProps {
   open: boolean;
+  savedSignatures: SavedSignature[];
   onClose: () => void;
-  onInsertSignature: (payload: {
-    dataUrl: string;
-    jpegBytes: number[];
-    widthPx: number;
-    heightPx: number;
-  }) => void;
+  onInsertSignature: (
+    payload: {
+      dataUrl: string;
+      jpegBytes: number[];
+      widthPx: number;
+      heightPx: number;
+    },
+    saveMeta?: { name: string; source: "upload" | "draw" | "type" }
+  ) => void;
+  onDeleteSavedSignature: (id: string) => void;
 }
 
-export function SignatureModal({ open, onClose, onInsertSignature }: SignatureModalProps) {
-  const [tab, setTab] = useState<"draw" | "type" | "upload">("draw");
+export function SignatureModal({
+  open,
+  savedSignatures,
+  onClose,
+  onInsertSignature,
+  onDeleteSavedSignature,
+}: SignatureModalProps) {
+  const [tab, setTab] = useState<"saved" | "upload" | "draw" | "type">(
+    savedSignatures.length > 0 ? "saved" : "draw"
+  );
   const [inkColor, setInkColor] = useState("#0f172a");
   const [typedName, setTypedName] = useState("Nama Anda");
+  const [sigName, setSigName] = useState("Tanda Tangan Saya");
+  const [saveToVault, setSaveToVault] = useState(true);
   const [hasDrawn, setHasDrawn] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      setTab(savedSignatures.length > 0 ? "saved" : "upload");
+      setSigName(`Tanda Tangan ${savedSignatures.length + 1}`);
+    }
+  }, [open, savedSignatures.length]);
 
   useEffect(() => {
     if (!open || tab !== "draw") return;
@@ -122,7 +313,15 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
     }
     if (!dataUrl) return;
     const payload = await imageToJpegPayload(dataUrl, "#ffffff");
-    onInsertSignature(payload);
+    onInsertSignature(
+      payload,
+      saveToVault
+        ? {
+            name: sigName.trim() || (tab === "type" ? typedName : "Tanda Tangan"),
+            source: tab === "type" ? "type" : "draw",
+          }
+        : undefined
+    );
     onClose();
   };
 
@@ -130,22 +329,32 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
     const file = e.target.files?.[0];
     if (!file) return;
     const payload = await imageToJpegPayload(file, "#ffffff");
-    onInsertSignature(payload);
+    const defaultLabel = sigName.trim() || file.name.replace(/\.[^.]+$/, "");
+    onInsertSignature(
+      payload,
+      saveToVault ? { name: defaultLabel, source: "upload" } : undefined
+    );
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-xs sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-[#2b579a] dark:bg-blue-500/15 dark:text-blue-400">
               <PenTool className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold">Buat Tanda Tangan</h3>
+              <h3 className="text-sm font-semibold">Koleksi &amp; Studio Tanda Tangan</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Gambar, ketik, atau upload tanda tangan untuk ditempel di PDF
+                Tanda tangan tersimpan terpisah dari file dokumen agar bisa dipakai ulang kapan saja
               </p>
             </div>
           </div>
@@ -158,12 +367,14 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
         </div>
 
         <div className="space-y-4 p-5">
-          <div className="flex gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+          {/* Tabs */}
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
             {(
               [
+                { id: "saved", label: `Tersimpan (${savedSignatures.length})`, icon: BookmarkCheck },
+                { id: "upload", label: "Upload", icon: Upload },
                 { id: "draw", label: "Gambar", icon: PenTool },
                 { id: "type", label: "Ketik", icon: Type },
-                { id: "upload", label: "Upload Gambar", icon: Upload },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -171,20 +382,141 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id)}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+                  className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition sm:text-xs ${
                     tab === item.id
                       ? "bg-white text-[#2b579a] shadow-xs dark:bg-slate-900 dark:text-blue-400"
                       : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  {item.label}
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
           </div>
 
-          {tab !== "upload" && (
+          {/* Saved Signatures Vault Tab */}
+          {tab === "saved" && (
+            <div className="space-y-3">
+              {savedSignatures.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 py-10 text-center dark:border-slate-700 dark:bg-slate-800/40">
+                  <ImageIcon className="h-7 w-7 text-slate-400" />
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Belum ada tanda tangan tersimpan
+                  </p>
+                  <p className="max-w-xs text-[11px] text-slate-500">
+                    Upload foto tanda tangan atau gambar di tab sebelah, lalu centang simpan agar
+                    bisa dipakai ulang di PDF lain.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setTab("upload")}
+                    className="mt-1 rounded-lg bg-[#2b579a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e437a]"
+                  >
+                    Upload Tanda Tangan Pertama
+                  </button>
+                </div>
+              ) : (
+                <div className="grid max-h-64 grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {savedSignatures.map((sig) => (
+                    <div
+                      key={sig.id}
+                      className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 transition hover:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800/50"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertSignature({
+                            dataUrl: sig.dataUrl,
+                            jpegBytes: sig.jpegBytes,
+                            widthPx: sig.widthPx,
+                            heightPx: sig.heightPx,
+                          });
+                          onClose();
+                        }}
+                        className="flex h-20 w-full items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-2"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={sig.dataUrl}
+                          alt={sig.name}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      </button>
+
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {sig.name}
+                          </p>
+                          <p className="text-[10px] text-slate-400 capitalize">
+                            {sig.source === "upload"
+                              ? "Upload"
+                              : sig.source === "draw"
+                                ? "Gambar"
+                                : "Ketik"}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onInsertSignature({
+                                dataUrl: sig.dataUrl,
+                                jpegBytes: sig.jpegBytes,
+                                widthPx: sig.widthPx,
+                                heightPx: sig.heightPx,
+                              });
+                              onClose();
+                            }}
+                            className="rounded-md bg-[#2b579a] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#1e437a]"
+                          >
+                            Pakai
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus tanda tangan tersimpan"
+                            onClick={() => onDeleteSavedSignature(sig.id)}
+                            className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/20"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Save-to-Vault Name & Toggle for Upload / Draw / Type */}
+          {tab !== "saved" && (
+            <div className="flex flex-col gap-2 rounded-xl border border-blue-100 bg-blue-50/50 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-blue-500/20 dark:bg-blue-500/10">
+              <div className="flex-1">
+                <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Nama Tanda Tangan
+                </label>
+                <input
+                  value={sigName}
+                  onChange={(e) => setSigName(e.target.value)}
+                  placeholder="Contoh: TTD Resmi / Paraf"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-900"
+                />
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-slate-700 sm:pt-5 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={saveToVault}
+                  onChange={(e) => setSaveToVault(e.target.checked)}
+                  className="h-4 w-4 accent-[#2b579a]"
+                />
+                Simpan ke Koleksi TTD
+              </label>
+            </div>
+          )}
+
+          {(tab === "draw" || tab === "type") && (
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-slate-500">Warna Tinta:</span>
@@ -246,16 +578,18 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
           )}
 
           {tab === "upload" && (
-            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800/50">
-              <Upload className="h-6 w-6 text-[#2b579a]" />
-              <span className="text-sm font-medium">Upload foto tanda tangan (PNG / JPEG)</span>
-              <span className="text-xs text-slate-500">Diproses lokal di browser Anda</span>
+            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-4 text-center transition hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-800/50">
+              <Upload className="h-7 w-7 text-[#2b579a]" />
+              <span className="text-sm font-semibold">Upload gambar tanda tangan (PNG / JPEG)</span>
+              <span className="text-xs text-slate-500">
+                Otomatis tersimpan di Koleksi TTD Anda jika dicentang di atas
+              </span>
               <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
             </label>
           )}
         </div>
 
-        {tab !== "upload" && (
+        {(tab === "draw" || tab === "type") && (
           <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
             <button
               onClick={onClose}
@@ -268,7 +602,8 @@ export function SignatureModal({ open, onClose, onInsertSignature }: SignatureMo
               onClick={commitDrawOrType}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a] disabled:opacity-40"
             >
-              <Check className="h-3.5 w-3.5" /> Tempel ke Halaman
+              <Check className="h-3.5 w-3.5" />
+              {saveToVault ? "Simpan & Tempel ke PDF" : "Tempel ke Halaman"}
             </button>
           </div>
         )}
@@ -597,9 +932,7 @@ export function SplitModal({ open, pageCount, docName, onClose, onExtract }: Spl
               onChange={(e) => setRangeText(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-800"
             />
-            <p className="mt-1 text-xs text-slate-500">
-              Terpilih {parsedPages.length} halaman
-            </p>
+            <p className="mt-1 text-xs text-slate-500">Terpilih {parsedPages.length} halaman</p>
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">

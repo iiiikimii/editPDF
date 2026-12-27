@@ -11,16 +11,27 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  PenTool,
+  Plus,
   RotateCw,
   Search,
   Star,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 
-import type { DocumentRecord, FolderItem, PageInfo, StorageStats } from "@/types/editor";
+import type {
+  DocumentRecord,
+  FolderItem,
+  PageInfo,
+  SavedSignature,
+  StorageStats,
+} from "@/types/editor";
+import { imageToJpegPayload } from "@/lib/converters/office";
 
 interface WorkspaceSidebarProps {
+  onCloseMobile?: () => void;
   folders: FolderItem[];
   documents: DocumentRecord[];
   activeDocId: string | null;
@@ -29,6 +40,7 @@ interface WorkspaceSidebarProps {
   onSelectDocument: (id: string) => void;
   onCreateFolder: (name: string, color: string) => void;
   onDeleteFolder: (id: string) => void;
+  onOpenUploadModal: () => void;
   onUploadFiles: (files: FileList | null) => void;
   onMoveDocument: (docId: string, folderId: string | null) => void;
   onToggleStar: (docId: string) => void;
@@ -37,12 +49,22 @@ interface WorkspaceSidebarProps {
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   storageStats: StorageStats;
+  // Pages tab
   pages: PageInfo[];
   currentPage: number;
   onSelectPage: (pageNum: number) => void;
   onRotateSpecificPage: (pageNum: number) => void;
   onDeleteSpecificPage: (pageNum: number) => void;
   onInsertBlankAfter: (pageNum: number) => void;
+  // Dedicated Saved Signatures Vault tab (separate from documents!)
+  savedSignatures: SavedSignature[];
+  onSaveUploadedSignature: (
+    name: string,
+    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }
+  ) => void;
+  onStampSavedSignature: (sig: SavedSignature) => void;
+  onDeleteSavedSignature: (sigId: string) => void;
+  onOpenSignatureStudio: () => void;
 }
 
 const FOLDER_COLORS = ["#2b579a", "#0d9488", "#d97706", "#e11d48", "#7c3aed"];
@@ -54,14 +76,14 @@ function formatBytes(bytes: number): string {
 }
 
 export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
-  const [railTab, setRailTab] = useState<"files" | "pages">("files");
+  const [railTab, setRailTab] = useState<"files" | "pages" | "signatures">("files");
   const [search, setSearch] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFolderColor, setNewFolderColor] = useState(FOLDER_COLORS[0]);
   const [dragOver, setDragOver] = useState(false);
-  const fileUploadRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const sigUploadRef = useRef<HTMLInputElement | null>(null);
 
   const filteredDocs = props.documents.filter((d) => {
     const matchesSearch = d.name.toLowerCase().includes(search.toLowerCase());
@@ -79,41 +101,73 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     setCreatingFolder(false);
   };
 
+  const handleDirectSigUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const payload = await imageToJpegPayload(file, "#ffffff");
+    const label = file.name.replace(/\.[^.]+$/, "") || "Tanda Tangan";
+    props.onSaveUploadedSignature(label, payload);
+    e.target.value = "";
+  };
+
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-[#f8fafc] dark:border-slate-800 dark:bg-slate-900">
-      {/* Simple Navigation Tabs */}
-      <div className="flex border-b border-slate-200 p-2 dark:border-slate-800">
-        <div className="flex w-full rounded-lg bg-slate-200/70 p-0.5 dark:bg-slate-800">
+    <aside className="flex h-full w-72 shrink-0 flex-col border-r border-slate-200 bg-[#f8fafc] shadow-xl lg:shadow-none dark:border-slate-800 dark:bg-slate-900">
+      {/* Top Rail Switcher: File | Halaman | TTD (Separate Feature!) */}
+      <div className="flex items-center gap-1.5 border-b border-slate-200 p-2 dark:border-slate-800">
+        <div className="grid flex-1 grid-cols-3 gap-0.5 rounded-lg bg-slate-200/70 p-0.5 dark:bg-slate-800">
           <button
             type="button"
             onClick={() => setRailTab("files")}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
               railTab === "files"
                 ? "bg-white text-[#2b579a] shadow-2xs dark:bg-slate-950 dark:text-blue-400"
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
             }`}
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            File & Folder
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            File
           </button>
           <button
             type="button"
             onClick={() => setRailTab("pages")}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
               railTab === "pages"
                 ? "bg-white text-[#2b579a] shadow-2xs dark:bg-slate-950 dark:text-blue-400"
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
             }`}
           >
-            <BookOpen className="h-3.5 w-3.5" />
-            Halaman ({props.pages.length})
+            <BookOpen className="h-3.5 w-3.5 shrink-0" />
+            Hal ({props.pages.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setRailTab("signatures")}
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
+              railTab === "signatures"
+                ? "bg-white text-[#2b579a] shadow-2xs dark:bg-slate-950 dark:text-blue-400"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
+            }`}
+          >
+            <PenTool className="h-3.5 w-3.5 shrink-0" />
+            TTD ({props.savedSignatures.length})
           </button>
         </div>
+
+        {props.onCloseMobile && (
+          <button
+            type="button"
+            onClick={props.onCloseMobile}
+            className="rounded-md p-1 text-slate-500 hover:bg-slate-200 lg:hidden dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
-      {railTab === "files" ? (
+      {/* TAB 1: Files & Folders */}
+      {railTab === "files" && (
         <div className="flex flex-1 flex-col overflow-hidden">
-          {/* Upload Dropzone */}
+          {/* Spacious Interactive Upload Area */}
           <div className="p-2.5">
             <div
               onDragOver={(e) => {
@@ -126,37 +180,30 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                 setDragOver(false);
                 props.onUploadFiles(e.dataTransfer.files);
               }}
-              onClick={() => fileUploadRef.current?.click()}
-              className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-3 py-3 text-center transition ${
+              onClick={props.onOpenUploadModal}
+              className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-3 py-4 text-center transition ${
                 dragOver
                   ? "border-[#2b579a] bg-blue-50 dark:bg-blue-500/15"
                   : "border-slate-300 bg-white hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-950/60"
               }`}
             >
-              <Upload className="h-4 w-4 text-[#2b579a] dark:text-blue-400" />
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                Upload PDF atau Word
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-[#2b579a] dark:bg-blue-500/20 dark:text-blue-300">
+                <Upload className="h-4 w-4" />
+              </div>
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Upload Dokumen PDF / Word
               </span>
-              <span className="text-[10px] text-slate-400">Tarik file ke sini atau klik</span>
+              <span className="text-[10px] text-slate-400">
+                Klik untuk buka panel luas atau tarik file ke mana saja
+              </span>
             </div>
-            <input
-              ref={fileUploadRef}
-              type="file"
-              multiple
-              accept=".pdf,.docx,.md,.markdown,.txt,image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                props.onUploadFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
           </div>
 
           {/* Folders */}
           <div className="px-2.5 pb-2">
             <div className="mb-1 flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Folder
+                Folder Dokumen
               </span>
               <button
                 type="button"
@@ -309,7 +356,10 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                     <div className="flex items-start gap-2">
                       <button
                         type="button"
-                        onClick={() => props.onSelectDocument(doc.id)}
+                        onClick={() => {
+                          props.onSelectDocument(doc.id);
+                          props.onCloseMobile?.();
+                        }}
                         className="flex min-w-0 flex-1 items-start gap-2 text-left"
                       >
                         <FileText
@@ -347,7 +397,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                           props.onMoveDocument(doc.id, e.target.value ? e.target.value : null)
                         }
                         title="Pindahkan ke folder"
-                        className="max-w-[120px] truncate bg-transparent text-[10px] text-slate-500 outline-none dark:text-slate-400"
+                        className="max-w-[130px] truncate bg-transparent text-[10px] text-slate-500 outline-none dark:text-slate-400"
                       >
                         <option value="">Tanpa folder</option>
                         {props.folders.map((f) => (
@@ -421,15 +471,20 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
             </div>
           </div>
         </div>
-      ) : (
-        /* Pages List */
+      )}
+
+      {/* TAB 2: Pages Navigator */}
+      {railTab === "pages" && (
         <div className="flex flex-1 flex-col space-y-2 overflow-y-auto p-2.5">
           {props.pages.map((p) => {
             const isCurrent = p.pageNumber === props.currentPage;
             return (
               <div
                 key={p.pageNumber}
-                onClick={() => props.onSelectPage(p.pageNumber)}
+                onClick={() => {
+                  props.onSelectPage(p.pageNumber);
+                  props.onCloseMobile?.();
+                }}
                 className={`cursor-pointer rounded-lg border p-2 transition ${
                   isCurrent
                     ? "border-[#2b579a] bg-blue-50/70 dark:bg-blue-500/15"
@@ -486,6 +541,110 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* TAB 3: Dedicated Saved Signatures Vault (Separate from Documents!) */}
+      {railTab === "signatures" && (
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="border-b border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-950">
+            <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+              Koleksi Tanda Tangan Saya
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Tersimpan terpisah dari dokumen. Upload sekali, pakai kapan saja di PDF mana pun.
+            </p>
+            <div className="mt-2.5 flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => sigUploadRef.current?.click()}
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#2b579a] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1e437a]"
+              >
+                <Upload className="h-3.5 w-3.5" /> Upload TTD
+              </button>
+              <button
+                type="button"
+                onClick={props.onOpenSignatureStudio}
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Plus className="h-3.5 w-3.5" /> Gambar/Ketik
+              </button>
+            </div>
+            <input
+              ref={sigUploadRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => void handleDirectSigUpload(e)}
+            />
+          </div>
+
+          <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+            {props.savedSignatures.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950">
+                Belum ada tanda tangan tersimpan. Klik <strong>Upload TTD</strong> di atas untuk
+                menyimpan tanda tangan Anda.
+              </div>
+            ) : (
+              props.savedSignatures.map((sig) => (
+                <div
+                  key={sig.id}
+                  className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs transition hover:border-[#2b579a] dark:border-slate-800 dark:bg-slate-950"
+                >
+                  <button
+                    type="button"
+                    title="Klik untuk menempelkan tanda tangan ini ke halaman PDF"
+                    onClick={() => {
+                      props.onStampSavedSignature(sig);
+                      props.onCloseMobile?.();
+                    }}
+                    className="flex h-16 w-full items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-white p-1.5"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={sig.dataUrl}
+                      alt={sig.name}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </button>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {sig.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {sig.source === "upload"
+                          ? "Dari Upload"
+                          : sig.source === "draw"
+                            ? "Gambar Tangan"
+                            : "Ketikan"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onStampSavedSignature(sig);
+                          props.onCloseMobile?.();
+                        }}
+                        className="rounded-md bg-[#2b579a] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#1e437a]"
+                      >
+                        Tempel
+                      </button>
+                      <button
+                        type="button"
+                        title="Hapus dari koleksi TTD"
+                        onClick={() => props.onDeleteSavedSignature(sig.id)}
+                        className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/20"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
     </aside>
