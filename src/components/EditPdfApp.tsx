@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FilePlus, FileText, Upload } from "lucide-react";
 
 import type {
   CanvasAnnotation,
+  DocumentFontProfile,
   DocumentRecord,
   EditorMode,
   EditorTool,
@@ -11,6 +13,7 @@ import type {
   PdfInfo,
   RibbonTab,
   RichDocumentSpec,
+  SavedSignature,
   StorageStats,
 } from "@/types/editor";
 import { workspaceStorage } from "@/lib/storage/indexeddb";
@@ -29,7 +32,13 @@ import { TopRibbon } from "./TopRibbon";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { PdfCanvasEditor } from "./PdfCanvasEditor";
 import { WordStudioEditor } from "./WordStudioEditor";
-import { MergeModal, SignatureModal, SplitModal, WatermarkModal } from "./Modals";
+import {
+  MergeModal,
+  SignatureModal,
+  SplitModal,
+  UploadDocumentModal,
+  WatermarkModal,
+} from "./Modals";
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -72,7 +81,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w2",
         kind: "paragraph",
-        text: "Coba klik langsung kalimat ini sekarang! Anda bisa langsung mengubah teks yang sudah ada di file PDF ini—atau upload file PDF Anda sendiri lewat tombol Upload PDF di kiri atas.",
+        text: "Klik langsung kalimat ini untuk mengeditnya di tempat! Kotak teks tetap 1 baris (melebar ke kanan, tidak menutupi baris di bawahnya).",
         bold: false,
         italic: false,
         align: "left",
@@ -81,7 +90,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w3",
         kind: "heading2",
-        text: "Cara Cepat Menggunakan EditPDF",
+        text: "Fitur Utama EditPDF",
         bold: true,
         italic: false,
         align: "left",
@@ -90,7 +99,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w4",
         kind: "bullet",
-        text: "Klik teks mana saja pada PDF yang di-upload untuk langsung mengubah, mengganti font/warna, atau menghapusnya.",
+        text: "Tarik & lepaskan PDF, Word (.docx), atau Gambar ke mana saja di layar untuk langsung membukanya.",
         bold: false,
         italic: false,
         align: "left",
@@ -99,7 +108,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w5",
         kind: "bullet",
-        text: "Gunakan toolbar atas bergaya Microsoft Word untuk Bold, Italic, Underline, Ukuran Font, Rata Kiri/Tengah/Kanan, dan Warna.",
+        text: "Font otomatis menyesuaikan isi file PDF yang di-upload, atau klik 'Semua Teks' di toolbar Font untuk menyamakan font seluruh halaman.",
         bold: false,
         italic: false,
         align: "left",
@@ -108,7 +117,7 @@ function buildWelcomeRichSpec(): RichDocumentSpec {
       {
         id: "w6",
         kind: "bullet",
-        text: "Buat folder dan simpan file Anda di panel kiri, lalu export hasilnya ke PDF atau Word (.docx) kapan saja.",
+        text: "Simpan tanda tangan Anda di tab khusus TTD (terpisah dari dokumen) agar bisa ditempel ulang kapan saja.",
         bold: false,
         italic: false,
         align: "left",
@@ -126,6 +135,7 @@ interface HistorySnapshot {
 export function EditPdfApp() {
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | "ALL" | "STARRED">("ALL");
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -136,6 +146,7 @@ export function EditPdfApp() {
   });
 
   const [pdfInfo, setPdfInfo] = useState<PdfInfo | null>(null);
+  const [fontProfile, setFontProfile] = useState<DocumentFontProfile | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [mode, setMode] = useState<EditorMode>("pdf");
@@ -145,19 +156,21 @@ export function EditPdfApp() {
   const [findOpen, setFindOpen] = useState(false);
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
+  const [globalDragOver, setGlobalDragOver] = useState(false);
 
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Modals
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [sigOpen, setSigOpen] = useState(false);
   const [watermarkOpen, setWatermarkOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
 
-  // Default formatting for new text / tools
   const [toolDefaults, setToolDefaults] = useState({
     fontFamily: "Helvetica" as "Helvetica" | "Times-Roman" | "Courier",
+    displayFont: "Arial",
     fontSize: 12,
     color: "#0f172a",
     fillColor: "#ffffff",
@@ -169,10 +182,18 @@ export function EditPdfApp() {
     align: "left" as "left" | "center" | "right",
   });
 
-  // Bounded Undo/Redo stack (max 20 entries to keep memory light)
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
   const pngExporterRef = useRef<(() => string | null) | null>(null);
+  const applyFontAllRef = useRef<
+    | ((opts: {
+        fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+        displayFont: string;
+        fontSize?: number;
+        color?: string;
+      }) => void)
+    | null
+  >(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -191,21 +212,31 @@ export function EditPdfApp() {
     setStorageStats(stats);
   }, []);
 
+  // Collapse sidebar initially on narrow/mobile screens so paper gets full responsive width
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) root.classList.add("dark");
     else root.classList.remove("dark");
   }, [darkMode]);
 
-  // Initial boot: initialize Rust/WASM + IndexedDB workspace
+  // Initial boot: initialize Rust/WASM + IndexedDB workspace + dedicated Saved Signatures store
   useEffect(() => {
     let mounted = true;
     async function bootstrap() {
       try {
         await pdfEngine.getEngineVersion();
 
-        let loadedFolders = await workspaceStorage.listFolders();
-        let loadedDocs = await workspaceStorage.listDocuments();
+        let [loadedFolders, loadedDocs, loadedSigs] = await Promise.all([
+          workspaceStorage.listFolders(),
+          workspaceStorage.listDocuments(),
+          workspaceStorage.listSignatures(),
+        ]);
 
         if (loadedDocs.length === 0) {
           const starterFolder: FolderItem = {
@@ -244,6 +275,7 @@ export function EditPdfApp() {
         if (!mounted) return;
         setFolders(loadedFolders);
         setDocuments(loadedDocs);
+        setSavedSignatures(loadedSigs);
         setActiveDocId(loadedDocs[0]?.id ?? null);
         await refreshStats();
       } catch (err) {
@@ -350,6 +382,35 @@ export function EditPdfApp() {
     );
   }, [activeDoc, redoStack, mutateActiveDoc]);
 
+  const handleCommitEdits = useCallback(async () => {
+    if (!activeDoc || activeDoc.annotations.length === 0) return;
+    setBusyLabel("Menyimpan perubahan...");
+    try {
+      const nextBytes = await pdfEngine.applyAnnotations(
+        activeDoc.pdfBytes,
+        activeDoc.annotations
+      );
+      const info = await pdfEngine.inspectPdf(nextBytes);
+      mutateActiveDoc(
+        (doc) => ({
+          ...doc,
+          pdfBytes: nextBytes,
+          size: nextBytes.byteLength,
+          pageCount: info.pageCount,
+          annotations: [],
+          updatedAt: Date.now(),
+        }),
+        { recordHistory: true, immediateSave: true }
+      );
+      setSelectedAnnId(null);
+      showToast("Semua perubahan berhasil disimpan ke file PDF!");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Gagal menyimpan perubahan");
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [activeDoc, mutateActiveDoc, showToast]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -420,7 +481,32 @@ export function EditPdfApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo, selectedAnnId, mutateActiveDoc, mode, activeDoc, findOpen, showToast]);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleCommitEdits,
+    selectedAnnId,
+    mutateActiveDoc,
+    mode,
+    activeDoc,
+    findOpen,
+    showToast,
+  ]);
+
+  /* ----------------------------- Font Auto-Sync ----------------------------- */
+
+  const handleFontProfileDetected = useCallback((profile: DocumentFontProfile | null) => {
+    setFontProfile(profile);
+    if (profile) {
+      // Automatically match active Word Ribbon font defaults to the uploaded PDF's dominant font
+      setToolDefaults((prev) => ({
+        ...prev,
+        fontFamily: profile.dominantFamily,
+        displayFont: profile.dominantDisplayFont,
+        fontSize: profile.dominantSize,
+      }));
+    }
+  }, []);
 
   /* ----------------------------- Folder Actions ----------------------------- */
 
@@ -451,6 +537,100 @@ export function EditPdfApp() {
     if (selectedFolderId === id) setSelectedFolderId("ALL");
     await refreshStats();
     showToast("Folder dihapus (file tetap aman di Semua File)");
+  };
+
+  /* -------------------- Dedicated Saved Signatures Actions ------------------ */
+
+  const saveNewSignatureToVault = async (
+    name: string,
+    source: "upload" | "draw" | "type",
+    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }
+  ) => {
+    const sig: SavedSignature = {
+      id: uid("ttd"),
+      name,
+      source,
+      dataUrl: payload.dataUrl,
+      jpegBytes: payload.jpegBytes,
+      widthPx: payload.widthPx,
+      heightPx: payload.heightPx,
+      createdAt: Date.now(),
+    };
+    await workspaceStorage.saveSignature(sig);
+    setSavedSignatures((prev) => [sig, ...prev]);
+    return sig;
+  };
+
+  const handleDeleteSavedSignature = async (sigId: string) => {
+    await workspaceStorage.deleteSignature(sigId);
+    setSavedSignatures((prev) => prev.filter((s) => s.id !== sigId));
+    showToast("Tanda tangan dihapus dari koleksi");
+  };
+
+  const placeSignatureOnPage = (payload: {
+    dataUrl: string;
+    jpegBytes: number[];
+    widthPx: number;
+    heightPx: number;
+  }) => {
+    if (!activeDoc) {
+      showToast("Buka dokumen PDF terlebih dahulu untuk menempelkan tanda tangan");
+      return;
+    }
+    const id = uid("sig");
+    if (mode !== "pdf") setMode("pdf");
+    const aspect = payload.widthPx / Math.max(1, payload.heightPx);
+    const normW = 0.28;
+    const normH = Math.max(0.05, Math.min(0.18, normW / Math.max(1.1, aspect)));
+    mutateActiveDoc(
+      (doc) => ({
+        ...doc,
+        annotations: [
+          ...doc.annotations,
+          {
+            id,
+            page: currentPage,
+            kind: "image",
+            x: 0.56,
+            y: 0.74,
+            width: normW,
+            height: normH,
+            text: "",
+            fontFamily: "Helvetica",
+            fontSize: 12,
+            bold: false,
+            italic: false,
+            color: "#0f172a",
+            fillColor: "",
+            opacity: 1,
+            strokeWidth: 0,
+            points: [],
+            imageDataUrl: payload.dataUrl,
+            imageJpegBytes: payload.jpegBytes,
+            imageWidthPx: payload.widthPx,
+            imageHeightPx: payload.heightPx,
+          },
+        ],
+        updatedAt: Date.now(),
+      }),
+      { recordHistory: true }
+    );
+    setSelectedAnnId(id);
+    setActiveTool("edit-pdf");
+    showToast("Tanda tangan ditempel — geser atau ubah ukurannya di halaman");
+  };
+
+  const handleInsertSignatureFromModal = async (
+    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number },
+    saveMeta?: { name: string; source: "upload" | "draw" | "type" }
+  ) => {
+    if (saveMeta) {
+      await saveNewSignatureToVault(saveMeta.name, saveMeta.source, payload);
+    }
+    placeSignatureOnPage(payload);
+    if (saveMeta) {
+      showToast(`Tanda tangan "${saveMeta.name}" disimpan ke Koleksi TTD & ditempel ke PDF`);
+    }
   };
 
   /* ---------------------------- Document Actions ---------------------------- */
@@ -555,7 +735,7 @@ export function EditPdfApp() {
             },
             "pdf"
           );
-          showToast(`"${file.name}" siap diedit — klik teks mana saja untuk mengubahnya!`);
+          showToast(`"${file.name}" siap diedit — font otomatis disesuaikan dengan isi file!`);
         } else if (lower.endsWith(".docx")) {
           const { richDoc, pdfBytes } = await importDocxToRichDocAndPdf(file);
           const info = await pdfEngine.inspectPdf(pdfBytes);
@@ -630,35 +810,6 @@ export function EditPdfApp() {
   };
 
   /* --------------------------- Rust PDF Operations -------------------------- */
-
-  const handleCommitEdits = async () => {
-    if (!activeDoc || activeDoc.annotations.length === 0) return;
-    setBusyLabel("Menyimpan perubahan...");
-    try {
-      const nextBytes = await pdfEngine.applyAnnotations(
-        activeDoc.pdfBytes,
-        activeDoc.annotations
-      );
-      const info = await pdfEngine.inspectPdf(nextBytes);
-      mutateActiveDoc(
-        (doc) => ({
-          ...doc,
-          pdfBytes: nextBytes,
-          size: nextBytes.byteLength,
-          pageCount: info.pageCount,
-          annotations: [],
-          updatedAt: Date.now(),
-        }),
-        { recordHistory: true, immediateSave: true }
-      );
-      setSelectedAnnId(null);
-      showToast("Semua perubahan berhasil disimpan ke file PDF!");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menyimpan perubahan");
-    } finally {
-      setBusyLabel(null);
-    }
-  };
 
   const handleDownloadPdf = async () => {
     if (!activeDoc) return;
@@ -938,53 +1089,6 @@ export function EditPdfApp() {
     }
   };
 
-  const handleInsertSignature = (payload: {
-    dataUrl: string;
-    jpegBytes: number[];
-    widthPx: number;
-    heightPx: number;
-  }) => {
-    if (!activeDoc) return;
-    const id = uid("sig");
-    if (mode !== "pdf") setMode("pdf");
-    mutateActiveDoc(
-      (doc) => ({
-        ...doc,
-        annotations: [
-          ...doc.annotations,
-          {
-            id,
-            page: currentPage,
-            kind: "image",
-            x: 0.54,
-            y: 0.74,
-            width: 0.3,
-            height: 0.1,
-            text: "",
-            fontFamily: "Helvetica",
-            fontSize: 12,
-            bold: false,
-            italic: false,
-            color: "#0f172a",
-            fillColor: "",
-            opacity: 1,
-            strokeWidth: 0,
-            points: [],
-            imageDataUrl: payload.dataUrl,
-            imageJpegBytes: payload.jpegBytes,
-            imageWidthPx: payload.widthPx,
-            imageHeightPx: payload.heightPx,
-          },
-        ],
-        updatedAt: Date.now(),
-      }),
-      { recordHistory: true }
-    );
-    setSelectedAnnId(id);
-    setActiveTool("edit-pdf");
-    showToast("Tanda tangan ditempatkan — geser ke posisi yang diinginkan");
-  };
-
   const handleStampApproved = () => {
     if (!activeDoc) return;
     const id = uid("stamp");
@@ -1002,9 +1106,10 @@ export function EditPdfApp() {
             x: 0.62,
             y: 0.08,
             width: 0.28,
-            height: 0.06,
+            height: 0.04,
             text: `APPROVED • ${today}`,
             fontFamily: "Helvetica",
+            displayFont: "Arial",
             fontSize: 13,
             bold: true,
             italic: false,
@@ -1049,6 +1154,8 @@ export function EditPdfApp() {
           ...doc,
           richDoc: {
             ...baseSpec,
+            fontFamily: fontProfile?.dominantFamily ?? baseSpec.fontFamily,
+            bodyFontSize: fontProfile?.dominantSize ?? baseSpec.bodyFontSize,
             blocks: blocks.length > 0 ? blocks : baseSpec.blocks,
           },
           updatedAt: Date.now(),
@@ -1087,9 +1194,13 @@ export function EditPdfApp() {
   const selectedAnnotation =
     activeDoc?.annotations.find((a) => a.id === selectedAnnId) ?? null;
 
-  // Word Ribbon formatting state mirrors the currently selected text box (or active defaults)
   const formatState = {
     fontFamily: selectedAnnotation?.fontFamily ?? toolDefaults.fontFamily,
+    displayFont:
+      selectedAnnotation?.displayFont ??
+      toolDefaults.displayFont ??
+      fontProfile?.dominantDisplayFont ??
+      "Arial",
     fontSize: selectedAnnotation?.fontSize ?? toolDefaults.fontSize,
     bold: selectedAnnotation?.bold ?? toolDefaults.bold,
     italic: selectedAnnotation?.italic ?? toolDefaults.italic,
@@ -1125,7 +1236,42 @@ export function EditPdfApp() {
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#f0f2f5] text-slate-900 dark:bg-[#0f172a] dark:text-slate-100">
+    <div
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setGlobalDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setGlobalDragOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setGlobalDragOver(false);
+        if (e.dataTransfer.files.length > 0) {
+          void handleUploadFiles(e.dataTransfer.files);
+        }
+      }}
+      className="relative flex h-screen flex-col overflow-hidden bg-[#f0f2f5] text-slate-900 dark:bg-[#0f172a] dark:text-slate-100"
+    >
+      {/* Full-Window Responsive Drag & Drop Overlay */}
+      {globalDragOver && (
+        <div
+          onDragLeave={() => setGlobalDragOver(false)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#2b579a]/90 p-6 text-center text-white backdrop-blur-xs"
+        >
+          <div className="flex h-20 w-20 items-center justify-center rounded-3xl border-2 border-dashed border-white/80 bg-white/15">
+            <Upload className="h-10 w-10" />
+          </div>
+          <h2 className="text-xl font-bold sm:text-2xl">Lepaskan File di Sini</h2>
+          <p className="max-w-md text-sm text-white/85">
+            Mendukung PDF, Microsoft Word (.docx), Gambar (PNG/JPG), dan Markdown — teks &amp; font
+            otomatis siap diedit
+          </p>
+        </div>
+      )}
+
       <TopRibbon
         docName={activeDoc?.name ?? "Belum ada file"}
         onRenameDoc={(name) =>
@@ -1151,16 +1297,25 @@ export function EditPdfApp() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         pendingCount={activeDoc?.annotations.length ?? 0}
+        savedSigCount={savedSignatures.length}
         busyLabel={busyLabel}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
+        fontProfile={fontProfile}
         selectedAnnotation={selectedAnnotation}
         formatState={formatState}
         onFormatChange={handleFormatChange}
+        onApplyFontToAll={() => {
+          applyFontAllRef.current?.({
+            fontFamily: formatState.fontFamily,
+            displayFont: formatState.displayFont,
+            color: formatState.color,
+          });
+        }}
         onDeleteSelected={() => selectedAnnId && handleDeleteAnnotation(selectedAnnId)}
         onNewBlankPdf={handleNewBlankPdf}
         onNewWordDoc={handleNewWordDoc}
-        onUploadFiles={handleUploadFiles}
+        onOpenUploadModal={() => setUploadOpen(true)}
         onInsertImageFile={handleInsertImageFile}
         onCommitEdits={() => void handleCommitEdits()}
         onDownloadPdf={() => void handleDownloadPdf()}
@@ -1194,122 +1349,152 @@ export function EditPdfApp() {
         onStampApproved={handleStampApproved}
       />
 
-      {/* Clean Microsoft Word 2-Pane Workspace (Collapsible Navigation + Paper Canvas) */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* Responsive Microsoft Word Workspace (Drawer on Mobile/Tablet, Split Pane on Desktop) */}
+      <div className="relative flex flex-1 overflow-hidden">
         {sidebarOpen && (
-          <WorkspaceSidebar
-            folders={folders}
-            documents={documents}
-            activeDocId={activeDocId}
-            selectedFolderId={selectedFolderId}
-            onSelectFolder={setSelectedFolderId}
-            onSelectDocument={(id) => {
-              setActiveDocId(id);
-              setCurrentPage(1);
-              setSelectedAnnId(null);
-              setUndoStack([]);
-              setRedoStack([]);
-              setMode("pdf");
-              setActiveTool("edit-pdf");
-            }}
-            onCreateFolder={(name, color) => void handleCreateFolder(name, color)}
-            onDeleteFolder={(id) => void handleDeleteFolder(id)}
-            onUploadFiles={(files) => void handleUploadFiles(files)}
-            onMoveDocument={(docId, folderId) => {
-              setDocuments((prev) =>
-                prev.map((d) => {
-                  if (d.id !== docId) return d;
-                  const updated = { ...d, folderId, updatedAt: Date.now() };
-                  void workspaceStorage.saveDocument(updated);
-                  return updated;
-                })
-              );
-              showToast("Dokumen dipindahkan");
-            }}
-            onToggleStar={(docId) => {
-              setDocuments((prev) =>
-                prev.map((d) => {
-                  if (d.id !== docId) return d;
-                  const updated = { ...d, starred: !d.starred, updatedAt: Date.now() };
-                  void workspaceStorage.saveDocument(updated);
-                  return updated;
-                })
-              );
-            }}
-            onDuplicateDocument={async (docId) => {
-              const orig = documents.find((d) => d.id === docId);
-              if (!orig) return;
-              await addDocumentRecord({
-                ...orig,
-                id: uid("doc"),
-                name: `${orig.name.replace(/\.pdf$/i, "")} (Salinan).pdf`,
-                pdfBytes: orig.pdfBytes.slice(),
-                createdAt: Date.now(),
-                updatedAt: Date.now(),
-              });
-              showToast("Dokumen diduplikasi");
-            }}
-            onDeleteDocument={async (docId) => {
-              await workspaceStorage.deleteDocument(docId);
-              const next = documents.filter((d) => d.id !== docId);
-              setDocuments(next);
-              if (activeDocId === docId) setActiveDocId(next[0]?.id ?? null);
-              await refreshStats();
-              showToast("Dokumen dihapus");
-            }}
-            onExportBackup={async () => {
-              const json = await workspaceStorage.exportWorkspaceJson();
-              downloadBlob(
-                new Blob([json], { type: "application/json" }),
-                `editpdf-backup-${new Date().toISOString().slice(0, 10)}.json`
-              );
-              showToast("Backup workspace berhasil diunduh");
-            }}
-            onImportBackup={async (file) => {
-              try {
-                const json = await file.text();
-                const res = await workspaceStorage.importWorkspaceJson(json);
-                const [f, d] = await Promise.all([
-                  workspaceStorage.listFolders(),
-                  workspaceStorage.listDocuments(),
-                ]);
-                setFolders(f);
-                setDocuments(d);
-                if (!activeDocId && d[0]) setActiveDocId(d[0].id);
-                await refreshStats();
-                showToast(`Dipulihkan: ${res.folders} folder & ${res.documents} dokumen`);
-              } catch {
-                showToast("File backup JSON tidak valid");
-              }
-            }}
-            storageStats={storageStats}
-            pages={pdfInfo?.pages ?? []}
-            currentPage={currentPage}
-            onSelectPage={(p) => {
-              setCurrentPage(p);
-              if (mode !== "pdf") setMode("pdf");
-            }}
-            onRotateSpecificPage={(p) =>
-              void runPageOp("Memutar halaman...", (b) => pdfEngine.rotatePage(b, p, 90))
-            }
-            onDeleteSpecificPage={(p) =>
-              void runPageOp(
-                "Menghapus halaman...",
-                (b) => pdfEngine.deletePages(b, [p]),
-                Math.max(1, p - 1)
-              )
-            }
-            onInsertBlankAfter={(p) =>
-              void runPageOp(
-                "Menambah halaman kosong...",
-                (b) => pdfEngine.insertBlankPage(b, p, 0, 0),
-                p + 1
-              )
-            }
-          />
+          <>
+            {/* Mobile/Tablet Backdrop */}
+            <div
+              onClick={() => setSidebarOpen(false)}
+              className="fixed inset-0 z-30 bg-slate-950/40 backdrop-blur-[1px] lg:hidden"
+            />
+            <div className="fixed inset-y-0 left-0 z-40 lg:static lg:z-auto">
+              <WorkspaceSidebar
+                onCloseMobile={() => {
+                  if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                    setSidebarOpen(false);
+                  }
+                }}
+                folders={folders}
+                documents={documents}
+                activeDocId={activeDocId}
+                selectedFolderId={selectedFolderId}
+                onSelectFolder={setSelectedFolderId}
+                onSelectDocument={(id) => {
+                  setActiveDocId(id);
+                  setCurrentPage(1);
+                  setSelectedAnnId(null);
+                  setUndoStack([]);
+                  setRedoStack([]);
+                  setMode("pdf");
+                  setActiveTool("edit-pdf");
+                }}
+                onCreateFolder={(name, color) => void handleCreateFolder(name, color)}
+                onDeleteFolder={(id) => void handleDeleteFolder(id)}
+                onOpenUploadModal={() => setUploadOpen(true)}
+                onUploadFiles={(files) => void handleUploadFiles(files)}
+                onMoveDocument={(docId, folderId) => {
+                  setDocuments((prev) =>
+                    prev.map((d) => {
+                      if (d.id !== docId) return d;
+                      const updated = { ...d, folderId, updatedAt: Date.now() };
+                      void workspaceStorage.saveDocument(updated);
+                      return updated;
+                    })
+                  );
+                  showToast("Dokumen dipindahkan");
+                }}
+                onToggleStar={(docId) => {
+                  setDocuments((prev) =>
+                    prev.map((d) => {
+                      if (d.id !== docId) return d;
+                      const updated = { ...d, starred: !d.starred, updatedAt: Date.now() };
+                      void workspaceStorage.saveDocument(updated);
+                      return updated;
+                    })
+                  );
+                }}
+                onDuplicateDocument={async (docId) => {
+                  const orig = documents.find((d) => d.id === docId);
+                  if (!orig) return;
+                  await addDocumentRecord({
+                    ...orig,
+                    id: uid("doc"),
+                    name: `${orig.name.replace(/\.pdf$/i, "")} (Salinan).pdf`,
+                    pdfBytes: orig.pdfBytes.slice(),
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                  });
+                  showToast("Dokumen diduplikasi");
+                }}
+                onDeleteDocument={async (docId) => {
+                  await workspaceStorage.deleteDocument(docId);
+                  const next = documents.filter((d) => d.id !== docId);
+                  setDocuments(next);
+                  if (activeDocId === docId) setActiveDocId(next[0]?.id ?? null);
+                  await refreshStats();
+                  showToast("Dokumen dihapus");
+                }}
+                onExportBackup={async () => {
+                  const json = await workspaceStorage.exportWorkspaceJson();
+                  downloadBlob(
+                    new Blob([json], { type: "application/json" }),
+                    `editpdf-backup-${new Date().toISOString().slice(0, 10)}.json`
+                  );
+                  showToast("Backup workspace berhasil diunduh");
+                }}
+                onImportBackup={async (file) => {
+                  try {
+                    const json = await file.text();
+                    const res = await workspaceStorage.importWorkspaceJson(json);
+                    const [f, d] = await Promise.all([
+                      workspaceStorage.listFolders(),
+                      workspaceStorage.listDocuments(),
+                    ]);
+                    setFolders(f);
+                    setDocuments(d);
+                    if (!activeDocId && d[0]) setActiveDocId(d[0].id);
+                    await refreshStats();
+                    showToast(`Dipulihkan: ${res.folders} folder & ${res.documents} dokumen`);
+                  } catch {
+                    showToast("File backup JSON tidak valid");
+                  }
+                }}
+                storageStats={storageStats}
+                pages={pdfInfo?.pages ?? []}
+                currentPage={currentPage}
+                onSelectPage={(p) => {
+                  setCurrentPage(p);
+                  if (mode !== "pdf") setMode("pdf");
+                }}
+                onRotateSpecificPage={(p) =>
+                  void runPageOp("Memutar halaman...", (b) => pdfEngine.rotatePage(b, p, 90))
+                }
+                onDeleteSpecificPage={(p) =>
+                  void runPageOp(
+                    "Menghapus halaman...",
+                    (b) => pdfEngine.deletePages(b, [p]),
+                    Math.max(1, p - 1)
+                  )
+                }
+                onInsertBlankAfter={(p) =>
+                  void runPageOp(
+                    "Menambah halaman kosong...",
+                    (b) => pdfEngine.insertBlankPage(b, p, 0, 0),
+                    p + 1
+                  )
+                }
+                savedSignatures={savedSignatures}
+                onSaveUploadedSignature={async (name, payload) => {
+                  await saveNewSignatureToVault(name, "upload", payload);
+                  showToast(`Tanda tangan "${name}" tersimpan di Koleksi TTD!`);
+                }}
+                onStampSavedSignature={(sig) =>
+                  placeSignatureOnPage({
+                    dataUrl: sig.dataUrl,
+                    jpegBytes: sig.jpegBytes,
+                    widthPx: sig.widthPx,
+                    heightPx: sig.heightPx,
+                  })
+                }
+                onDeleteSavedSignature={(sigId) => void handleDeleteSavedSignature(sigId)}
+                onOpenSignatureStudio={() => setSigOpen(true)}
+              />
+            </div>
+          </>
         )}
 
-        {/* Center Document Sheet */}
+        {/* Center Document Sheet or Spacious Responsive Upload Hub */}
         {activeDoc ? (
           mode === "pdf" ? (
             <PdfCanvasEditor
@@ -1356,6 +1541,10 @@ export function EditPdfApp() {
               }
               onDeleteAnnotation={handleDeleteAnnotation}
               onNotify={showToast}
+              onFontProfileDetected={handleFontProfileDetected}
+              onRegisterApplyFontAll={(fn) => {
+                applyFontAllRef.current = fn;
+              }}
               onRegisterPngExporter={(fn) => {
                 pngExporterRef.current = fn;
               }}
@@ -1378,37 +1567,60 @@ export function EditPdfApp() {
             />
           )
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
-            <h2 className="text-lg font-semibold">Belum ada dokumen yang dibuka</h2>
-            <p className="max-w-md text-sm text-slate-500">
-              Upload file PDF / Word Anda atau buat dokumen baru dari toolbar atas untuk mulai
-              mengedit.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={handleNewWordDoc}
-                className="rounded-lg bg-[#2b579a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e437a]"
+          /* Spacious Responsive Empty State Document Input Hub */
+          <div className="flex flex-1 flex-col items-center justify-center overflow-auto p-4 sm:p-10">
+            <div className="w-full max-w-2xl space-y-5">
+              <div
+                onClick={() => setUploadOpen(true)}
+                className="flex min-h-[240px] cursor-pointer flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed border-slate-300 bg-white p-8 text-center shadow-sm transition hover:border-[#2b579a] hover:bg-blue-50/30 dark:border-slate-700 dark:bg-slate-900"
               >
-                Buat Dokumen Baru
-              </button>
-              <button
-                type="button"
-                onClick={handleNewBlankPdf}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                Buat PDF Kosong
-              </button>
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-50 text-[#2b579a] dark:bg-blue-500/20 dark:text-blue-300">
+                  <Upload className="h-8 w-8" />
+                </div>
+                <h2 className="text-lg font-bold sm:text-xl">Upload Dokumen Anda di Sini</h2>
+                <p className="max-w-md text-xs text-slate-500 sm:text-sm">
+                  Tarik &amp; lepaskan PDF, Microsoft Word (.docx), atau Gambar ke area ini — atau
+                  klik untuk memilih file dari perangkat Anda.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={handleNewWordDoc}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-[#2b579a] px-4 py-3 text-sm font-semibold text-white shadow-xs hover:bg-[#1e437a]"
+                >
+                  <FileText className="h-4 w-4" /> Buat Dokumen Ala Word
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNewBlankPdf}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <FilePlus className="h-4 w-4" /> Buat PDF Kosong (A4)
+                </button>
+              </div>
             </div>
           </div>
         )}
       </div>
 
       {/* Modals */}
+      <UploadDocumentModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onUploadFiles={(files) => void handleUploadFiles(files)}
+        onNewWordDoc={() => void handleNewWordDoc()}
+        onNewBlankPdf={() => void handleNewBlankPdf()}
+      />
       <SignatureModal
         open={sigOpen}
+        savedSignatures={savedSignatures}
         onClose={() => setSigOpen(false)}
-        onInsertSignature={handleInsertSignature}
+        onInsertSignature={(payload, saveMeta) =>
+          void handleInsertSignatureFromModal(payload, saveMeta)
+        }
+        onDeleteSavedSignature={(id) => void handleDeleteSavedSignature(id)}
       />
       <WatermarkModal
         open={watermarkOpen}
