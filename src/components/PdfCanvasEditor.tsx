@@ -19,11 +19,15 @@ import {
 import type {
   CanvasAnnotation,
   DetectedTextBlock,
+  DocumentFontProfile,
   EditorTool,
   Point,
 } from "@/types/editor";
 import {
+  analyzeDocumentFontProfile,
   extractDetectedTextBlocks,
+  measureInlineTextWidthPx,
+  resolveCssFontStack,
   sampleBlockColorsFromCanvas,
 } from "@/lib/pdf/text-extractor";
 
@@ -40,6 +44,7 @@ interface PdfCanvasEditorProps {
   selectedId: string | null;
   toolDefaults: {
     fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+    displayFont: string;
     fontSize: number;
     color: string;
     fillColor: string;
@@ -58,6 +63,15 @@ interface PdfCanvasEditorProps {
   onUpdateAnnotation: (id: string, patch: Partial<CanvasAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
   onNotify: (msg: string) => void;
+  onFontProfileDetected?: (profile: DocumentFontProfile | null) => void;
+  onRegisterApplyFontAll?: (
+    fn: (opts: {
+      fontFamily: "Helvetica" | "Times-Roman" | "Courier";
+      displayFont: string;
+      fontSize?: number;
+      color?: string;
+    }) => void
+  ) => void;
   onRegisterPngExporter?: (fn: () => string | null) => void;
 }
 
@@ -65,12 +79,6 @@ const BASE_PDF_SCALE = 1.28;
 
 function makeAnnId(): string {
   return `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function cssFontFamily(fam: CanvasAnnotation["fontFamily"]): string {
-  if (fam === "Times-Roman") return 'Georgia, "Times New Roman", serif';
-  if (fam === "Courier") return '"Courier New", ui-monospace, monospace';
-  return 'Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
 }
 
 export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
@@ -86,7 +94,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [pageInput, setPageInput] = useState(String(props.currentPage));
 
-  // Find & Replace state
   const [findQuery, setFindQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
 
@@ -110,7 +117,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     });
   }, [props]);
 
-  // Render active PDF page AND extract directly editable existing text blocks
+  // Render active PDF page AND extract directly editable existing text blocks + document font profile
   useEffect(() => {
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
@@ -169,6 +176,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
         if (!cancelled) {
           setDetectedBlocks(extracted);
+          props.onFontProfileDetected?.(analyzeDocumentFontProfile(extracted));
         }
       } catch (err) {
         if (!cancelled) {
@@ -197,6 +205,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         }
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.pdfBytes, props.currentPage, props.zoom]);
 
   const toNorm = useCallback((clientX: number, clientY: number): Point => {
@@ -209,7 +218,11 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     };
   }, []);
 
-  const pageAnnotations = props.annotations.filter((a) => a.page === props.currentPage);
+  const pageAnnotations = useMemo(
+    () => props.annotations.filter((a) => a.page === props.currentPage),
+    [props.annotations, props.currentPage]
+  );
+
   const editedSourceIds = useMemo(
     () =>
       new Set(
@@ -218,15 +231,24 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [pageAnnotations]
   );
 
-  // Build an editable text annotation from a detected original PDF text block,
-  // auto-sampling both background color and text color from the rendered PDF canvas!
+  // Build a tight, single-line editable text box aligned precisely to the uploaded PDF line
   const buildAnnotationFromDetected = useCallback(
-    (block: DetectedTextBlock, overrideText?: string): CanvasAnnotation => {
+    (
+      block: DetectedTextBlock,
+      override?: {
+        text?: string;
+        fontFamily?: "Helvetica" | "Times-Roman" | "Courier";
+        displayFont?: string;
+        fontSize?: number;
+        color?: string;
+      }
+    ): CanvasAnnotation => {
       const { bgColor, textColor } = sampleBlockColorsFromCanvas(canvasRef.current, block);
       const x = Math.max(0, block.x - 0.002);
-      const y = Math.max(0, block.y - 0.002);
-      const width = Math.min(1 - x, Math.max(block.width + 0.04, 0.14));
-      const height = Math.max(block.height + 0.008, 0.026);
+      const y = Math.max(0, block.y - 0.001);
+      // Generous horizontal breathing room, tight single-line vertical height so it never spills downward
+      const width = Math.min(1 - x - 0.01, Math.max(block.width + 0.04, 0.14));
+      const height = Math.max(block.height, 0.02);
       return {
         id: makeAnnId(),
         page: props.currentPage,
@@ -243,14 +265,15 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           height: block.height,
           color: bgColor,
         },
-        text: overrideText ?? block.text,
-        fontFamily: block.fontFamily,
-        fontSize: block.fontSize,
+        text: override?.text ?? block.text,
+        fontFamily: override?.fontFamily ?? block.fontFamily,
+        displayFont: override?.displayFont ?? block.displayFont,
+        fontSize: override?.fontSize ?? block.fontSize,
         bold: block.bold,
         italic: block.italic,
         underline: false,
         align: "left",
-        color: textColor,
+        color: override?.color ?? textColor,
         fillColor: bgColor,
         opacity: 1,
         strokeWidth: 1,
@@ -260,6 +283,60 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     [props.currentPage]
   );
 
+  // Register "Sesuaikan Font Semua Isi Halaman" callback for the Word Ribbon
+  useEffect(() => {
+    if (!props.onRegisterApplyFontAll) return;
+    props.onRegisterApplyFontAll(({ fontFamily, displayFont, fontSize, color }) => {
+      let updatedCount = 0;
+
+      // 1. Update already-edited text boxes on this page
+      for (const ann of pageAnnotations) {
+        if (ann.kind === "text") {
+          props.onUpdateAnnotation(ann.id, {
+            fontFamily,
+            displayFont,
+            ...(fontSize ? { fontSize } : {}),
+            ...(color ? { color } : {}),
+          });
+          updatedCount++;
+        }
+      }
+
+      // 2. Convert remaining untouched original PDF text lines to the unified font
+      const newAnns: CanvasAnnotation[] = [];
+      for (const block of detectedBlocks) {
+        if (editedSourceIds.has(block.id)) continue;
+        newAnns.push(
+          buildAnnotationFromDetected(block, {
+            fontFamily,
+            displayFont,
+            ...(fontSize ? { fontSize } : {}),
+            ...(color ? { color } : {}),
+          })
+        );
+        updatedCount++;
+      }
+
+      if (newAnns.length > 0) {
+        props.onBatchAddAnnotations(newAnns);
+      }
+
+      if (updatedCount > 0) {
+        props.onNotify(
+          `Font "${displayFont}" diterapkan ke seluruh ${updatedCount} baris teks di halaman ${props.currentPage}`
+        );
+      } else {
+        props.onNotify("Tidak ada teks yang terdeteksi di halaman ini");
+      }
+    });
+  }, [
+    props,
+    pageAnnotations,
+    detectedBlocks,
+    editedSourceIds,
+    buildAnnotationFromDetected,
+  ]);
+
   const activateDetectedTextBlock = (block: DetectedTextBlock) => {
     const ann = buildAnnotationFromDetected(block);
     props.onAddAnnotation(ann);
@@ -267,7 +344,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     setFocusId(ann.id);
   };
 
-  // Find & Replace across the active page (both unedited PDF text & existing edited boxes)
+  // Find & Replace across the active page
   const matchedBlockIds = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
     if (!q) return new Set<string>();
@@ -285,7 +362,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
     const newAnns: CanvasAnnotation[] = [];
     let count = 0;
 
-    // 1. Replace inside existing edited text annotations on this page
     for (const ann of pageAnnotations) {
       if (ann.kind === "text" && regex.test(ann.text)) {
         const nextText = ann.text.replace(regex, replaceQuery);
@@ -294,12 +370,11 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       }
     }
 
-    // 2. Replace inside untouched original PDF text lines on this page
     for (const block of detectedBlocks) {
       if (editedSourceIds.has(block.id)) continue;
       if (regex.test(block.text)) {
         const replaced = block.text.replace(regex, replaceQuery);
-        newAnns.push(buildAnnotationFromDetected(block, replaced));
+        newAnns.push(buildAnnotationFromDetected(block, { text: replaced }));
         count++;
       }
     }
@@ -317,16 +392,22 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const spawnNewTextAt = (pt: Point) => {
     const id = makeAnnId();
+    const lineHeightNorm = Math.max(
+      0.024,
+      (props.toolDefaults.fontSize * BASE_PDF_SCALE * props.zoom * 1.35) /
+        Math.max(1, canvasSize.height)
+    );
     props.onAddAnnotation({
       id,
       page: props.currentPage,
       kind: "text",
       x: Math.min(0.72, pt.x),
       y: Math.min(0.92, pt.y),
-      width: 0.3,
-      height: 0.052,
+      width: 0.28,
+      height: lineHeightNorm,
       text: "",
       fontFamily: props.toolDefaults.fontFamily,
+      displayFont: props.toolDefaults.displayFont,
       fontSize: props.toolDefaults.fontSize,
       bold: props.toolDefaults.bold,
       italic: props.toolDefaults.italic,
@@ -411,6 +492,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
         height: 0.005,
         text: "",
         fontFamily: props.toolDefaults.fontFamily,
+        displayFont: props.toolDefaults.displayFont,
         fontSize: props.toolDefaults.fontSize,
         bold: false,
         italic: false,
@@ -477,7 +559,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       const dy = pt.y - drag.startNorm.y;
       props.onUpdateAnnotation(drag.id, {
         width: Math.max(0.03, Math.min(1 - drag.origRect.x, drag.origRect.width + dx)),
-        height: Math.max(0.02, Math.min(1 - drag.origRect.y, drag.origRect.height + dy)),
+        height: Math.max(0.018, Math.min(1 - drag.origRect.y, drag.origRect.height + dy)),
       });
     }
   };
@@ -524,7 +606,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
   const handleFitWidth = () => {
     const containerW = scrollContainerRef.current?.clientWidth ?? 900;
-    const targetZoom = Math.max(0.55, Math.min(2.0, (containerW - 72) / Math.max(300, basePageWidth)));
+    const targetZoom = Math.max(0.55, Math.min(2.0, (containerW - 48) / Math.max(300, basePageWidth)));
     props.onZoomChange(Number(targetZoom.toFixed(2)));
   };
 
@@ -544,7 +626,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                 value={findQuery}
                 onChange={(e) => setFindQuery(e.target.value)}
                 placeholder="Cari teks di halaman ini..."
-                className="w-48 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-950"
+                className="w-44 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] sm:w-52 dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
 
@@ -557,7 +639,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   if (e.key === "Enter") handleReplaceAllOnPage();
                 }}
                 placeholder="Ganti dengan..."
-                className="w-48 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] dark:border-slate-700 dark:bg-slate-950"
+                className="w-44 rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs outline-none focus:border-[#2b579a] sm:w-52 dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
 
@@ -593,7 +675,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
       {/* Scrollable Word-Style Paper Workspace */}
       <div
         ref={scrollContainerRef}
-        className="flex flex-1 flex-col items-center overflow-auto px-4 py-5 sm:px-8"
+        className="flex flex-1 flex-col items-center overflow-auto px-3 py-4 sm:px-8 sm:py-5"
       >
         {/* Subtle Word-style Horizontal Ruler */}
         <div
@@ -633,7 +715,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
             </div>
           )}
 
-          {/* Original-Text Cover Layer: keeps erased original PDF text covered even when edited box is moved */}
+          {/* Original-Text Cover Layer */}
           <div className="pointer-events-none absolute inset-0">
             {pageAnnotations.map((ann) => {
               if (!ann.coverRect) return null;
@@ -644,7 +726,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     left: `${Math.max(0, ann.coverRect.x - 0.003) * 100}%`,
                     top: `${Math.max(0, ann.coverRect.y - 0.002) * 100}%`,
                     width: `${Math.min(1, ann.coverRect.width + 0.006) * 100}%`,
-                    height: `${Math.min(1, ann.coverRect.height + 0.005) * 100}%`,
+                    height: `${Math.min(1, ann.coverRect.height + 0.004) * 100}%`,
                     backgroundColor: ann.coverRect.color || "#ffffff",
                   }}
                   className="absolute"
@@ -715,7 +797,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   : "cursor-crosshair"
             }`}
           >
-            {/* Clickable Existing Text Layer (Direct PDF Editing!) */}
+            {/* Clickable Existing Text Layer */}
             {showDirectTextTargets &&
               detectedBlocks.map((block) => {
                 if (editedSourceIds.has(block.id)) return null;
@@ -724,7 +806,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                   <button
                     key={block.id}
                     type="button"
-                    title="Klik untuk langsung mengedit teks PDF ini"
+                    title={`Klik untuk mengedit (${block.displayFont ?? block.fontFamily} ${block.fontSize}pt)`}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -755,7 +837,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                 left: `${ann.x * 100}%`,
                 top: `${ann.y * 100}%`,
                 width: `${Math.max(ann.width, 0.02) * 100}%`,
-                height: `${Math.max(ann.height, 0.02) * 100}%`,
+                height: `${Math.max(ann.height, 0.018) * 100}%`,
               };
 
               if (ann.kind === "highlight" || ann.kind === "whiteout" || ann.kind === "redact") {
@@ -812,17 +894,21 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
               }
 
               if (ann.kind === "text") {
+                const hasNewlines = ann.text.includes("\n");
+                const fontPx = ann.fontSize * props.zoom * BASE_PDF_SCALE;
+                const cssFont = resolveCssFontStack(ann.fontFamily, ann.displayFont);
+
                 return (
                   <div
                     key={ann.id}
                     style={{
                       ...style,
-                      minHeight: 20,
                       backgroundColor: ann.fillColor || "transparent",
                       opacity: ann.opacity,
                     }}
                     onPointerDown={(e) => {
-                      if ((e.target as HTMLElement).tagName === "TEXTAREA") {
+                      const tag = (e.target as HTMLElement).tagName;
+                      if (tag === "TEXTAREA" || tag === "INPUT") {
                         e.stopPropagation();
                         props.onSelectAnnotation(ann.id);
                         return;
@@ -838,7 +924,7 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                     {isSelected && (
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-t-md bg-[#2b579a] px-1.5 py-0.5 text-[10px] font-medium text-white shadow"
+                        className="absolute -top-6 left-0 flex items-center gap-1 rounded-t-md bg-[#2b579a] px-1.5 py-0.5 text-[10px] font-medium text-white shadow whitespace-nowrap"
                       >
                         <span
                           onPointerDown={(e) => startMove(e, ann)}
@@ -870,36 +956,81 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
                       </div>
                     )}
 
-                    <textarea
-                      autoFocus={focusId === ann.id}
-                      onFocus={() => setFocusId(null)}
-                      value={ann.text}
-                      placeholder="(Kosong = teks asli dihapus)"
-                      onChange={(e) => {
-                        const el = e.currentTarget;
-                        const neededNormH =
-                          (el.scrollHeight + 4) / Math.max(1, canvasSize.height);
-                        const patch: Partial<CanvasAnnotation> = { text: el.value };
-                        if (neededNormH > ann.height) {
-                          patch.height = Math.min(1 - ann.y, neededNormH);
-                        }
-                        props.onUpdateAnnotation(ann.id, patch);
-                      }}
-                      style={{
-                        fontFamily: cssFontFamily(ann.fontFamily),
-                        fontSize: `${ann.fontSize * props.zoom * BASE_PDF_SCALE}px`,
-                        fontWeight: ann.bold ? 700 : 400,
-                        fontStyle: ann.italic ? "italic" : "normal",
-                        textDecoration: ann.underline ? "underline" : "none",
-                        textAlign: ann.align ?? "left",
-                        color: ann.color,
-                      }}
-                      className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 leading-tight outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
-                    />
+                    {/* Inline single-line editing NEVER expands downward; expands horizontally instead! */}
+                    {!hasNewlines ? (
+                      <input
+                        type="text"
+                        autoFocus={focusId === ann.id}
+                        onFocus={() => setFocusId(null)}
+                        value={ann.text}
+                        placeholder="(Kosong = teks dihapus)"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const measuredPx = measureInlineTextWidthPx(
+                            val,
+                            fontPx,
+                            cssFont,
+                            ann.bold,
+                            ann.italic
+                          );
+                          const neededNormW =
+                            (measuredPx + 18) / Math.max(1, canvasSize.width);
+                          const maxAvailW = Math.max(ann.width, 1 - ann.x - 0.015);
+                          const patch: Partial<CanvasAnnotation> = { text: val };
+                          if (neededNormW > ann.width) {
+                            patch.width = Math.min(maxAvailW, neededNormW);
+                          }
+                          props.onUpdateAnnotation(ann.id, patch);
+                        }}
+                        onKeyDown={(e) => {
+                          // Allow Shift+Enter if user explicitly wants a multi-line box
+                          if (e.key === "Enter" && e.shiftKey) {
+                            e.preventDefault();
+                            props.onUpdateAnnotation(ann.id, {
+                              text: `${ann.text}\n`,
+                              height: Math.min(1 - ann.y, ann.height * 2),
+                            });
+                          } else if (e.key === "Enter") {
+                            e.preventDefault();
+                            props.onSelectAnnotation(null);
+                          }
+                        }}
+                        style={{
+                          fontFamily: cssFont,
+                          fontSize: `${fontPx}px`,
+                          fontWeight: ann.bold ? 700 : 400,
+                          fontStyle: ann.italic ? "italic" : "normal",
+                          textDecoration: ann.underline ? "underline" : "none",
+                          textAlign: ann.align ?? "left",
+                          color: ann.color,
+                          lineHeight: 1.1,
+                        }}
+                        className="h-full w-full bg-transparent px-0.5 outline-none placeholder:text-[10px] placeholder:italic placeholder:text-slate-400"
+                      />
+                    ) : (
+                      <textarea
+                        autoFocus={focusId === ann.id}
+                        onFocus={() => setFocusId(null)}
+                        value={ann.text}
+                        onChange={(e) => props.onUpdateAnnotation(ann.id, { text: e.target.value })}
+                        style={{
+                          fontFamily: cssFont,
+                          fontSize: `${fontPx}px`,
+                          fontWeight: ann.bold ? 700 : 400,
+                          fontStyle: ann.italic ? "italic" : "normal",
+                          textDecoration: ann.underline ? "underline" : "none",
+                          textAlign: ann.align ?? "left",
+                          color: ann.color,
+                          lineHeight: 1.18,
+                        }}
+                        className="h-full w-full resize-none overflow-hidden bg-transparent px-0.5 outline-none"
+                      />
+                    )}
 
                     {isSelected && (
                       <div
                         onPointerDown={(e) => startResize(e, ann)}
+                        title="Tarik untuk mengubah ukuran kotak"
                         className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-full border-2 border-white bg-[#2b579a] shadow"
                       />
                     )}
@@ -978,7 +1109,6 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
 
       {/* Classic Microsoft Word Bottom Status Bar */}
       <footer className="flex h-8 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-3 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-        {/* Left: Page Quick-Jump & Detected Text Count */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -1029,12 +1159,10 @@ export function PdfCanvasEditor(props: PdfCanvasEditorProps) {
           </span>
         </div>
 
-        {/* Center: Helpful Hint */}
         <div className="hidden truncate px-3 text-slate-400 lg:block">
-          Klik teks berkotak biru putus-putus untuk edit langsung • Ctrl+F untuk Cari &amp; Ganti
+          Edit teks tetap 1 baris (melebar ke kanan, tidak menutupi baris bawah) • Shift+Enter untuk baris baru
         </div>
 
-        {/* Right: Comfort Tint, Fit Width & Word Zoom Slider */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
