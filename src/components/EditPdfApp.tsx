@@ -700,9 +700,19 @@ export function EditPdfApp() {
     }
     const id = uid("sig");
     if (mode !== "pdf") setMode("pdf");
-    const aspect = payload.widthPx / Math.max(1, payload.heightPx);
-    const normW = 0.28;
-    const normH = Math.max(0.05, Math.min(0.18, normW / Math.max(1.1, aspect)));
+    const pageMeta = pdfInfo?.pages.find((p) => p.pageNumber === currentPage);
+    const pageAspect =
+      pageMeta && pageMeta.height > 0 ? pageMeta.width / pageMeta.height : 595.28 / 841.89;
+    const sigAspect = Math.max(0.25, payload.widthPx / Math.max(1, payload.heightPx));
+    let normW = 0.28;
+    let normH = (normW * pageAspect) / sigAspect;
+    if (normH > 0.22) {
+      normH = 0.22;
+      normW = Math.min(0.45, (normH * sigAspect) / pageAspect);
+    } else if (normH < 0.04) {
+      normH = 0.04;
+      normW = Math.min(0.45, (normH * sigAspect) / pageAspect);
+    }
     mutateActiveDoc(
       (doc) => ({
         ...doc,

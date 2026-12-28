@@ -308,6 +308,116 @@ export async function imageToJpegPayload(
 }
 
 /**
+ * Converts an uploaded signature file — supporting PNG, JPEG, WebP, AND PDF (.pdf) —
+ * into a crisp, auto-cropped JPEG payload ready for the Saved Signatures vault and PDF embedding.
+ * For PDF files, page 1 is rendered at high resolution via PDF.js and empty white margins
+ * around the signature ink are automatically trimmed so it stamps cleanly onto any document.
+ */
+export async function signatureFileToJpegPayload(
+  file: File,
+  backgroundColor = "#ffffff"
+): Promise<{ dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }> {
+  const isPdf =
+    file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (!isPdf) {
+    return imageToJpegPayload(file, backgroundColor);
+  }
+
+  const pdfBytes = new Uint8Array(await file.arrayBuffer());
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+
+  const loadingTask = pdfjs.getDocument({ data: pdfBytes });
+  const pdf = await loadingTask.promise;
+
+  try {
+    const page = await pdf.getPage(1);
+    const baseVp = page.getViewport({ scale: 1 });
+    const longestSide = Math.max(baseVp.width, baseVp.height, 1);
+    // Render crisp high-DPI (~1600px longest side, capped to stay RAM/SSD friendly)
+    const scale = Math.max(1.5, Math.min(3.0, 1600 / longestSide));
+    const vp = page.getViewport({ scale });
+
+    const renderCanvas = document.createElement("canvas");
+    renderCanvas.width = Math.max(1, Math.floor(vp.width));
+    renderCanvas.height = Math.max(1, Math.floor(vp.height));
+    const renderCtx = renderCanvas.getContext("2d", { willReadFrequently: true });
+    if (!renderCtx) throw new Error("Canvas 2D context unavailable");
+
+    renderCtx.fillStyle = backgroundColor;
+    renderCtx.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
+
+    await page.render({ canvasContext: renderCtx, viewport: vp }).promise;
+
+    // Auto-trim surrounding white margins around the actual signature/stamp ink
+    const w = renderCanvas.width;
+    const h = renderCanvas.height;
+    const imgData = renderCtx.getImageData(0, 0, w, h).data;
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    const threshold = 244;
+
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        const i = rowOffset + x * 4;
+        if (imgData[i] < threshold || imgData[i + 1] < threshold || imgData[i + 2] < threshold) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    let outCanvas = renderCanvas;
+    if (maxX > minX && maxY > minY) {
+      const pad = Math.max(10, Math.round(Math.min(w, h) * 0.015));
+      const cropX = Math.max(0, minX - pad);
+      const cropY = Math.max(0, minY - pad);
+      const cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
+      const cropH = Math.min(h - cropY, maxY - minY + 1 + pad * 2);
+
+      // Cap final cropped dimensions to 1400px max
+      const outScale = Math.min(1, 1400 / Math.max(cropW, cropH, 1));
+      const outW = Math.max(1, Math.round(cropW * outScale));
+      const outH = Math.max(1, Math.round(cropH * outScale));
+
+      outCanvas = document.createElement("canvas");
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const outCtx = outCanvas.getContext("2d");
+      if (outCtx) {
+        outCtx.fillStyle = backgroundColor;
+        outCtx.fillRect(0, 0, outW, outH);
+        outCtx.drawImage(renderCanvas, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+      }
+    }
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      outCanvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Gagal mengonversi PDF tanda tangan"))),
+        "image/jpeg",
+        0.92
+      );
+    });
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    const dataUrl = outCanvas.toDataURL("image/jpeg", 0.92);
+    return {
+      dataUrl,
+      jpegBytes: Array.from(buf),
+      widthPx: outCanvas.width,
+      heightPx: outCanvas.height,
+    };
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+/**
  * Creates a PDF from an uploaded image file, centered cleanly on an A4 page.
  */
 export async function importImageToPdf(file: File): Promise<Uint8Array> {

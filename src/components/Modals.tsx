@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 
 import type { DocumentRecord, SavedSignature } from "@/types/editor";
-import { imageToJpegPayload } from "@/lib/converters/office";
+import { imageToJpegPayload, signatureFileToJpegPayload } from "@/lib/converters/office";
 
 /* -------------------------------------------------------------------------- */
 /* Spacious Responsive Document Upload & Quick-Start Modal                    */
@@ -223,6 +223,9 @@ export function SignatureModal({
   const [sigName, setSigName] = useState("Tanda Tangan Saya");
   const [saveToVault, setSaveToVault] = useState(true);
   const [hasDrawn, setHasDrawn] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadDragActive, setUploadDragActive] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
 
@@ -230,6 +233,8 @@ export function SignatureModal({
     if (open) {
       setTab(savedSignatures.length > 0 ? "saved" : "upload");
       setSigName(`Tanda Tangan ${savedSignatures.length + 1}`);
+      setUploadError(null);
+      setUploadingFile(false);
     }
   }, [open, savedSignatures.length]);
 
@@ -327,16 +332,33 @@ export function SignatureModal({
     onClose();
   };
 
+  const processUploadedSignatureFile = async (file: File) => {
+    setUploadingFile(true);
+    setUploadError(null);
+    try {
+      const payload = await signatureFileToJpegPayload(file, "#ffffff");
+      const defaultLabel = sigName.trim() || file.name.replace(/\.[^.]+$/, "");
+      onInsertSignature(
+        payload,
+        saveToVault ? { name: defaultLabel, source: "upload" } : undefined
+      );
+      onClose();
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? `Gagal membaca file TTD: ${err.message}`
+          : "Gagal memproses file tanda tangan (pastikan gambar atau PDF tidak terkunci)."
+      );
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    const payload = await imageToJpegPayload(file, "#ffffff");
-    const defaultLabel = sigName.trim() || file.name.replace(/\.[^.]+$/, "");
-    onInsertSignature(
-      payload,
-      saveToVault ? { name: defaultLabel, source: "upload" } : undefined
-    );
-    onClose();
+    await processUploadedSignatureFile(file);
   };
 
   return (
@@ -580,14 +602,58 @@ export function SignatureModal({
           )}
 
           {tab === "upload" && (
-            <label className="flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-4 text-center transition hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-800/50">
-              <Upload className="h-7 w-7 text-[#2b579a]" />
-              <span className="text-sm font-semibold">Upload gambar tanda tangan (PNG / JPEG)</span>
-              <span className="text-xs text-slate-500">
-                Otomatis tersimpan di Koleksi TTD Anda jika dicentang di atas
-              </span>
-              <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
-            </label>
+            <div className="space-y-2">
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setUploadDragActive(true);
+                }}
+                onDragLeave={() => setUploadDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setUploadDragActive(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) void processUploadedSignatureFile(f);
+                }}
+                className={`flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 text-center transition ${
+                  uploadDragActive
+                    ? "border-[#2b579a] bg-blue-50 dark:bg-blue-500/15"
+                    : "border-slate-300 bg-slate-50 hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-800/50"
+                }`}
+              >
+                <Upload className="h-7 w-7 text-[#2b579a]" />
+                <span className="text-sm font-semibold">
+                  {uploadingFile
+                    ? "Memproses tanda tangan..."
+                    : "Upload tanda tangan (PNG, JPG, WebP, atau PDF)"}
+                </span>
+                <span className="text-xs text-slate-500">
+                  File PDF otomatis diambil halaman 1 &amp; dipotong rapi sesuai bentuk TTD
+                </span>
+                <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
+                  {["PDF (.pdf)", "PNG", "JPG / JPEG", "WebP"].map((fmt) => (
+                    <span
+                      key={fmt}
+                      className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                    >
+                      {fmt}
+                    </span>
+                  ))}
+                </div>
+                <input
+                  type="file"
+                  disabled={uploadingFile}
+                  accept="image/*,.pdf,application/pdf"
+                  className="hidden"
+                  onChange={handleUpload}
+                />
+              </label>
+              {uploadError && (
+                <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                  {uploadError}
+                </p>
+              )}
+            </div>
           )}
         </div>
 

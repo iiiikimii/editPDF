@@ -28,7 +28,7 @@ import type {
   SavedSignature,
   StorageStats,
 } from "@/types/editor";
-import { imageToJpegPayload } from "@/lib/converters/office";
+import { signatureFileToJpegPayload } from "@/lib/converters/office";
 
 interface WorkspaceSidebarProps {
   onCloseMobile?: () => void;
@@ -79,6 +79,8 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFolderColor, setNewFolderColor] = useState(FOLDER_COLORS[0]);
+  const [uploadingSig, setUploadingSig] = useState(false);
+  const [sigError, setSigError] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const sigUploadRef = useRef<HTMLInputElement | null>(null);
 
@@ -100,11 +102,23 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
 
   const handleDirectSigUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const payload = await imageToJpegPayload(file, "#ffffff");
-    const label = file.name.replace(/\.[^.]+$/, "") || "Tanda Tangan";
-    props.onSaveUploadedSignature(label, payload);
     e.target.value = "";
+    if (!file) return;
+    setUploadingSig(true);
+    setSigError(null);
+    try {
+      const payload = await signatureFileToJpegPayload(file, "#ffffff");
+      const label = file.name.replace(/\.[^.]+$/, "") || "Tanda Tangan";
+      props.onSaveUploadedSignature(label, payload);
+    } catch (err) {
+      setSigError(
+        err instanceof Error
+          ? `Gagal memproses file TTD: ${err.message}`
+          : "Gagal memproses file TTD (coba gambar atau PDF lain)."
+      );
+    } finally {
+      setUploadingSig(false);
+    }
   };
 
   return (
@@ -513,15 +527,18 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               Koleksi Tanda Tangan Saya
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Tersimpan terpisah dari dokumen. Upload sekali, pakai kapan saja di PDF mana pun.
+              Mendukung PNG, JPG, &amp; PDF (otomatis dipotong rapi). Upload sekali, pakai di PDF
+              mana pun.
             </p>
             <div className="mt-2.5 flex gap-1.5">
               <button
                 type="button"
+                disabled={uploadingSig}
                 onClick={() => sigUploadRef.current?.click()}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#2b579a] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1e437a]"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#2b579a] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1e437a] disabled:opacity-50"
               >
-                <Upload className="h-3.5 w-3.5" /> Upload TTD
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingSig ? "Memproses..." : "Upload PNG/PDF"}
               </button>
               <button
                 type="button"
@@ -531,10 +548,15 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                 <Plus className="h-3.5 w-3.5" /> Gambar/Ketik
               </button>
             </div>
+            {sigError && (
+              <p className="mt-2 rounded-md bg-rose-50 px-2 py-1 text-[10px] text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                {sigError}
+              </p>
+            )}
             <input
               ref={sigUploadRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.pdf,application/pdf"
               className="hidden"
               onChange={(e) => void handleDirectSigUpload(e)}
             />
