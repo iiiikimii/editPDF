@@ -26,6 +26,7 @@ import type {
   FolderItem,
   PageInfo,
   SavedSignature,
+  SignaturePayload,
   StorageStats,
 } from "@/types/editor";
 import { signatureFileToJpegPayload } from "@/lib/converters/office";
@@ -56,10 +57,7 @@ interface WorkspaceSidebarProps {
   onDeleteSpecificPage: (pageNum: number) => void;
   onInsertBlankAfter: (pageNum: number) => void;
   savedSignatures: SavedSignature[];
-  onSaveUploadedSignature: (
-    name: string,
-    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }
-  ) => void;
+  onSaveUploadedSignature: (name: string, payload: SignaturePayload) => void;
   onStampSavedSignature: (sig: SavedSignature) => void;
   onDeleteSavedSignature: (sigId: string) => void;
   onOpenSignatureStudio: () => void;
@@ -107,7 +105,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     setUploadingSig(true);
     setSigError(null);
     try {
-      const payload = await signatureFileToJpegPayload(file, "#ffffff");
+      const payload = await signatureFileToJpegPayload(file, { removeBackground: true });
       const label = file.name.replace(/\.[^.]+$/, "") || "Tanda Tangan";
       props.onSaveUploadedSignature(label, payload);
     } catch (err) {
@@ -527,8 +525,8 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               Koleksi Tanda Tangan Saya
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Mendukung PNG, JPG, &amp; PDF (otomatis dipotong rapi). Upload sekali, pakai di PDF
-              mana pun.
+              Mendukung PNG, JPG, &amp; PDF — background otomatis dihapus (transparan) &amp;
+              dipotong rapi.
             </p>
             <div className="mt-2.5 flex gap-1.5">
               <button
@@ -581,6 +579,12 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                       props.onStampSavedSignature(sig);
                       props.onCloseMobile?.();
                     }}
+                    style={{
+                      backgroundImage:
+                        "linear-gradient(45deg, #f1f5f9 25%, transparent 25%), linear-gradient(-45deg, #f1f5f9 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f1f5f9 75%), linear-gradient(-45deg, transparent 75%, #f1f5f9 75%)",
+                      backgroundSize: "10px 10px",
+                      backgroundPosition: "0 0, 0 5px, 5px -5px, -5px 0",
+                    }}
                     className="flex h-16 w-full items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-white p-1.5"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -601,6 +605,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                           : sig.source === "draw"
                             ? "Gambar Tangan"
                             : "Ketikan"}
+                        {sig.alphaBase64 ? " • Transparan" : ""}
                       </p>
                     </div>
                     <div className="flex items-center gap-1">

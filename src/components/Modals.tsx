@@ -21,8 +21,11 @@ import {
   X,
 } from "lucide-react";
 
-import type { DocumentRecord, SavedSignature } from "@/types/editor";
-import { imageToJpegPayload, signatureFileToJpegPayload } from "@/lib/converters/office";
+import type { DocumentRecord, SavedSignature, SignaturePayload } from "@/types/editor";
+import {
+  extractTransparentSignatureFromCanvas,
+  signatureFileToJpegPayload,
+} from "@/lib/converters/office";
 
 /* -------------------------------------------------------------------------- */
 /* Spacious Responsive Document Upload & Quick-Start Modal                    */
@@ -197,12 +200,7 @@ interface SignatureModalProps {
   savedSignatures: SavedSignature[];
   onClose: () => void;
   onInsertSignature: (
-    payload: {
-      dataUrl: string;
-      jpegBytes: number[];
-      widthPx: number;
-      heightPx: number;
-    },
+    payload: SignaturePayload,
     saveMeta?: { name: string; source: "upload" | "draw" | "type" }
   ) => void;
   onDeleteSavedSignature: (id: string) => void;
@@ -222,6 +220,7 @@ export function SignatureModal({
   const [typedName, setTypedName] = useState("Nama Anda");
   const [sigName, setSigName] = useState("Tanda Tangan Saya");
   const [saveToVault, setSaveToVault] = useState(true);
+  const [removeBg, setRemoveBg] = useState(true);
   const [hasDrawn, setHasDrawn] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -244,8 +243,7 @@ export function SignatureModal({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     setHasDrawn(false);
   }, [open, tab]);
 
@@ -294,32 +292,30 @@ export function SignatureModal({
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     setHasDrawn(false);
   };
 
   const commitDrawOrType = async () => {
-    let dataUrl = "";
+    let sourceCanvas: HTMLCanvasElement | null = null;
     if (tab === "draw" && canvasRef.current) {
-      dataUrl = canvasRef.current.toDataURL("image/png");
+      sourceCanvas = canvasRef.current;
     } else if (tab === "type") {
       const c = document.createElement("canvas");
       c.width = 640;
       c.height = 200;
       const ctx = c.getContext("2d");
       if (!ctx) return;
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.clearRect(0, 0, c.width, c.height);
       ctx.fillStyle = inkColor;
       ctx.font = 'italic 58px "Georgia", "Brush Script MT", serif';
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(typedName || "Tanda Tangan", c.width / 2, c.height / 2);
-      dataUrl = c.toDataURL("image/png");
+      sourceCanvas = c;
     }
-    if (!dataUrl) return;
-    const payload = await imageToJpegPayload(dataUrl, "#ffffff");
+    if (!sourceCanvas) return;
+    const payload = await extractTransparentSignatureFromCanvas(sourceCanvas, true);
     onInsertSignature(
       payload,
       saveToVault
@@ -336,7 +332,7 @@ export function SignatureModal({
     setUploadingFile(true);
     setUploadError(null);
     try {
-      const payload = await signatureFileToJpegPayload(file, "#ffffff");
+      const payload = await signatureFileToJpegPayload(file, { removeBackground: removeBg });
       const defaultLabel = sigName.trim() || file.name.replace(/\.[^.]+$/, "");
       onInsertSignature(
         payload,
@@ -453,10 +449,17 @@ export function SignatureModal({
                           onInsertSignature({
                             dataUrl: sig.dataUrl,
                             jpegBytes: sig.jpegBytes,
+                            alphaBase64: sig.alphaBase64,
                             widthPx: sig.widthPx,
                             heightPx: sig.heightPx,
                           });
                           onClose();
+                        }}
+                        style={{
+                          backgroundImage:
+                            "linear-gradient(45deg, #f1f5f9 25%, transparent 25%), linear-gradient(-45deg, #f1f5f9 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f1f5f9 75%), linear-gradient(-45deg, transparent 75%, #f1f5f9 75%)",
+                          backgroundSize: "12px 12px",
+                          backgroundPosition: "0 0, 0 6px, 6px -6px, -6px 0",
                         }}
                         className="flex h-20 w-full items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-2"
                       >
@@ -479,6 +482,7 @@ export function SignatureModal({
                               : sig.source === "draw"
                                 ? "Gambar"
                                 : "Ketik"}
+                            {sig.alphaBase64 ? " • Transparan" : ""}
                           </p>
                         </div>
                         <div className="flex items-center gap-1">
@@ -488,6 +492,7 @@ export function SignatureModal({
                               onInsertSignature({
                                 dataUrl: sig.dataUrl,
                                 jpegBytes: sig.jpegBytes,
+                                alphaBase64: sig.alphaBase64,
                                 widthPx: sig.widthPx,
                                 heightPx: sig.heightPx,
                               });
@@ -602,7 +607,17 @@ export function SignatureModal({
           )}
 
           {tab === "upload" && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-teal-50/80 px-3 py-1.5 text-xs font-medium text-teal-800 dark:bg-teal-500/15 dark:text-teal-300">
+                <input
+                  type="checkbox"
+                  checked={removeBg}
+                  onChange={(e) => setRemoveBg(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-teal-600"
+                />
+                Hapus background otomatis (hasil transparan tanpa kotak putih)
+              </label>
+
               <label
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -615,7 +630,7 @@ export function SignatureModal({
                   const f = e.dataTransfer.files?.[0];
                   if (f) void processUploadedSignatureFile(f);
                 }}
-                className={`flex h-44 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 text-center transition ${
+                className={`flex h-40 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 text-center transition ${
                   uploadDragActive
                     ? "border-[#2b579a] bg-blue-50 dark:bg-blue-500/15"
                     : "border-slate-300 bg-slate-50 hover:border-[#2b579a] hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-800/50"
@@ -624,11 +639,11 @@ export function SignatureModal({
                 <Upload className="h-7 w-7 text-[#2b579a]" />
                 <span className="text-sm font-semibold">
                   {uploadingFile
-                    ? "Memproses tanda tangan..."
+                    ? "Menghapus background & memproses TTD..."
                     : "Upload tanda tangan (PNG, JPG, WebP, atau PDF)"}
                 </span>
                 <span className="text-xs text-slate-500">
-                  File PDF otomatis diambil halaman 1 &amp; dipotong rapi sesuai bentuk TTD
+                  Background kertas/putih otomatis dihapus &amp; dipotong rapi mengikuti tinta TTD
                 </span>
                 <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
                   {["PDF (.pdf)", "PNG", "JPG / JPEG", "WebP"].map((fmt) => (

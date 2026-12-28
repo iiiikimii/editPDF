@@ -150,6 +150,7 @@ export async function applyAnnotations(
     strokeWidth: a.strokeWidth,
     points: a.points,
     imageJpegBytes: a.imageJpegBytes ?? [],
+    imageAlphaBase64: a.imageAlphaBase64 ?? "",
     imageWidthPx: a.imageWidthPx ?? 0,
     imageHeightPx: a.imageHeightPx ?? 0,
   }));

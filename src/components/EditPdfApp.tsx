@@ -14,6 +14,7 @@ import type {
   RibbonTab,
   RichDocumentSpec,
   SavedSignature,
+  SignaturePayload,
   StorageStats,
   TextAlign,
 } from "@/types/editor";
@@ -665,7 +666,7 @@ export function EditPdfApp() {
   const saveNewSignatureToVault = async (
     name: string,
     source: "upload" | "draw" | "type",
-    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }
+    payload: SignaturePayload
   ) => {
     const sig: SavedSignature = {
       id: uid("ttd"),
@@ -673,6 +674,7 @@ export function EditPdfApp() {
       source,
       dataUrl: payload.dataUrl,
       jpegBytes: payload.jpegBytes,
+      alphaBase64: payload.alphaBase64,
       widthPx: payload.widthPx,
       heightPx: payload.heightPx,
       createdAt: Date.now(),
@@ -688,12 +690,7 @@ export function EditPdfApp() {
     showToast("Tanda tangan dihapus dari koleksi");
   };
 
-  const placeSignatureOnPage = (payload: {
-    dataUrl: string;
-    jpegBytes: number[];
-    widthPx: number;
-    heightPx: number;
-  }) => {
+  const placeSignatureOnPage = (payload: SignaturePayload) => {
     if (!activeDoc) {
       showToast("Buka dokumen PDF terlebih dahulu untuk menempelkan tanda tangan");
       return;
@@ -738,6 +735,7 @@ export function EditPdfApp() {
             points: [],
             imageDataUrl: payload.dataUrl,
             imageJpegBytes: payload.jpegBytes,
+            imageAlphaBase64: payload.alphaBase64,
             imageWidthPx: payload.widthPx,
             imageHeightPx: payload.heightPx,
           },
@@ -748,11 +746,11 @@ export function EditPdfApp() {
     );
     setSelectedAnnId(id);
     setActiveTool("edit-pdf");
-    showToast("Tanda tangan ditempel — geser atau ubah ukurannya di halaman");
+    showToast("Tanda tangan transparan ditempel — geser atau ubah ukurannya di halaman");
   };
 
   const handleInsertSignatureFromModal = async (
-    payload: { dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number },
+    payload: SignaturePayload,
     saveMeta?: { name: string; source: "upload" | "draw" | "type" }
   ) => {
     if (saveMeta) {
@@ -1638,6 +1636,7 @@ export function EditPdfApp() {
                   placeSignatureOnPage({
                     dataUrl: sig.dataUrl,
                     jpegBytes: sig.jpegBytes,
+                    alphaBase64: sig.alphaBase64,
                     widthPx: sig.widthPx,
                     heightPx: sig.heightPx,
                   })

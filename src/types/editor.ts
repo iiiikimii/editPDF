@@ -85,10 +85,12 @@ export interface CanvasAnnotation {
   opacity: number;
   strokeWidth: number;
   points: Point[];
-  /** Client-side preview URL (data URL) for images/signatures */
+  /** Client-side preview URL (data URL — transparent PNG for signatures) */
   imageDataUrl?: string;
   /** Raw JPEG byte array passed to Rust/WASM when flattening to PDF */
   imageJpegBytes?: number[];
+  /** Base64-encoded 8-bit grayscale alpha mask (W*H) for PDF /SMask transparency */
+  imageAlphaBase64?: string;
   imageWidthPx?: number;
   imageHeightPx?: number;
 }
@@ -177,12 +179,21 @@ export interface DocumentFontProfile {
   detectedFonts: string[];
 }
 
+export interface SignaturePayload {
+  dataUrl: string;
+  jpegBytes: number[];
+  alphaBase64?: string;
+  widthPx: number;
+  heightPx: number;
+}
+
 export interface SavedSignature {
   id: string;
   name: string;
   source: "upload" | "draw" | "type";
   dataUrl: string;
   jpegBytes: number[];
+  alphaBase64?: string;
   widthPx: number;
   heightPx: number;
   createdAt: number;

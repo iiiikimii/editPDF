@@ -9,7 +9,12 @@ import {
 } from "docx";
 import mammoth from "mammoth";
 
-import type { CanvasAnnotation, RichBlock, RichDocumentSpec } from "@/types/editor";
+import type {
+  CanvasAnnotation,
+  RichBlock,
+  RichDocumentSpec,
+  SignaturePayload,
+} from "@/types/editor";
 import {
   applyAnnotations,
   createBlankPdf,
@@ -307,20 +312,312 @@ export async function imageToJpegPayload(
   return { dataUrl, jpegBytes: Array.from(buf), widthPx, heightPx };
 }
 
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Removes paper / solid background from a signature canvas (supports white scans, PDFs,
+ * already-transparent PNGs, and unevenly-lit phone photos of ink on paper), tightly crops
+ * around the ink strokes, and outputs:
+ *  - transparent PNG `dataUrl` for crisp on-screen overlay & vault preview
+ *  - halo-free RGB `jpegBytes` + 8-bit `alphaBase64` mask so the downloaded PDF embeds
+ *    a true PDF `/SMask` transparent signature with zero white rectangle!
+ */
+export async function extractTransparentSignatureFromCanvas(
+  srcCanvas: HTMLCanvasElement,
+  removeBackground = true
+): Promise<SignaturePayload> {
+  const w = Math.max(1, srcCanvas.width);
+  const h = Math.max(1, srcCanvas.height);
+
+  // Work on a cloned canvas so we never mutate caller state
+  const workCanvas = document.createElement("canvas");
+  workCanvas.width = w;
+  workCanvas.height = h;
+  const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
+  if (!workCtx) throw new Error("Canvas 2D context unavailable");
+  workCtx.drawImage(srcCanvas, 0, 0);
+
+  if (!removeBackground) {
+    // Opaque fallback (preserve original background)
+    const maxDim = 900;
+    const scale = Math.min(1, maxDim / Math.max(w, h, 1));
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const outCtx = outCanvas.getContext("2d");
+    if (!outCtx) throw new Error("Canvas 2D context unavailable");
+    outCtx.fillStyle = "#ffffff";
+    outCtx.fillRect(0, 0, outW, outH);
+    outCtx.drawImage(workCanvas, 0, 0, outW, outH);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      outCanvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Gagal mengonversi gambar TTD"))),
+        "image/jpeg",
+        0.92
+      );
+    });
+    return {
+      dataUrl: outCanvas.toDataURL("image/jpeg", 0.92),
+      jpegBytes: Array.from(new Uint8Array(await blob.arrayBuffer())),
+      widthPx: outW,
+      heightPx: outH,
+    };
+  }
+
+  const imageData = workCtx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+
+  // 1. Sample border pixels to detect whether image already has alpha OR needs adaptive paper removal
+  const borderR: number[] = [];
+  const borderG: number[] = [];
+  const borderB: number[] = [];
+  let borderTransparent = 0;
+  let borderTotal = 0;
+
+  const sampleBorder = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    borderTotal++;
+    if (data[i + 3] < 40) {
+      borderTransparent++;
+    } else {
+      borderR.push(data[i]);
+      borderG.push(data[i + 1]);
+      borderB.push(data[i + 2]);
+    }
+  };
+
+  const stepX = Math.max(1, Math.floor(w / 48));
+  const stepY = Math.max(1, Math.floor(h / 48));
+  for (let x = 0; x < w; x += stepX) {
+    sampleBorder(x, 0);
+    sampleBorder(x, h - 1);
+  }
+  for (let y = 0; y < h; y += stepY) {
+    sampleBorder(0, y);
+    sampleBorder(w - 1, y);
+  }
+
+  const alreadyTransparent = borderTotal > 0 && borderTransparent / borderTotal > 0.12;
+
+  if (!alreadyTransparent && borderR.length > 0) {
+    borderR.sort((a, b) => a - b);
+    borderG.sort((a, b) => a - b);
+    borderB.sort((a, b) => a - b);
+    const mid = Math.floor(borderR.length / 2);
+    const bgR = borderR[mid] ?? 255;
+    const bgG = borderG[mid] ?? 255;
+    const bgB = borderB[mid] ?? 255;
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    const bgChroma = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
+
+    // Adaptive thresholds: clean white scans/PDFs vs slightly gray/warm phone photos of paper
+    const isBrightCleanBg = bgLum > 232 && bgChroma < 18;
+    const lowT = isBrightCleanBg ? 22 : 34;
+    const highT = isBrightCleanBg ? 74 : 92;
+    const span = Math.max(1, highT - lowT);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const origA = data[i + 3];
+      if (origA < 10) {
+        data[i + 3] = 0;
+        continue;
+      }
+
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const dr = r - bgR;
+      const dg = g - bgG;
+      const db = b - bgB;
+      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      const chromaDiff = Math.max(0, chroma - bgChroma);
+      const darkness = Math.max(0, bgLum - lum);
+
+      const inkScore = Math.max(darkness * 1.18, dist * 0.85, chromaDiff * 1.45);
+      const t = Math.max(0, Math.min(1, (inkScore - lowT) / span));
+      // Smoothstep S-curve for crisp anti-aliased strokes and zero paper-grain speckle
+      const smooth = t * t * (3 - 2 * t);
+      const finalAlpha = Math.round(smooth * origA);
+      data[i + 3] = finalAlpha;
+
+      // Un-premultiply anti-aliased edge pixels to remove white paper fringes
+      if (finalAlpha > 8 && finalAlpha < 248) {
+        const aNorm = finalAlpha / 255;
+        const safeA = Math.max(0.28, aNorm);
+        data[i] = Math.max(0, Math.min(255, Math.round((r - bgR * (1 - aNorm)) / safeA)));
+        data[i + 1] = Math.max(0, Math.min(255, Math.round((g - bgG * (1 - aNorm)) / safeA)));
+        data[i + 2] = Math.max(0, Math.min(255, Math.round((b - bgB * (1 - aNorm)) / safeA)));
+      }
+    }
+  }
+
+  workCtx.putImageData(imageData, 0, 0);
+
+  // 2. Auto-crop tightly around visible ink pixels (alpha > 16)
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const rowOffset = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[rowOffset + x * 4 + 3] > 16) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  let cropX = 0;
+  let cropY = 0;
+  let cropW = w;
+  let cropH = h;
+  if (maxX > minX && maxY > minY) {
+    const pad = Math.max(8, Math.round(Math.min(w, h) * 0.015));
+    cropX = Math.max(0, minX - pad);
+    cropY = Math.max(0, minY - pad);
+    cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
+    cropH = Math.min(h - cropY, maxY - minY + 1 + pad * 2);
+  }
+
+  // Cap output to 720px longest edge (~300+ DPI at normal signature width, super compact SMask)
+  const maxDim = 720;
+  const outScale = Math.min(1, maxDim / Math.max(cropW, cropH, 1));
+  const outW = Math.max(1, Math.round(cropW * outScale));
+  const outH = Math.max(1, Math.round(cropH * outScale));
+
+  const pngCanvas = document.createElement("canvas");
+  pngCanvas.width = outW;
+  pngCanvas.height = outH;
+  const pngCtx = pngCanvas.getContext("2d", { willReadFrequently: true });
+  if (!pngCtx) throw new Error("Canvas 2D context unavailable");
+  pngCtx.clearRect(0, 0, outW, outH);
+  pngCtx.drawImage(workCanvas, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+
+  // Transparent PNG preview for screen & Saved Signatures vault
+  const dataUrl = pngCanvas.toDataURL("image/png");
+
+  // 3. Extract 8-bit grayscale alpha mask + halo-free straight RGB image for PDF /SMask embedding
+  const finalRgba = pngCtx.getImageData(0, 0, outW, outH);
+  const px = finalRgba.data;
+  const alphaBytes = new Uint8Array(outW * outH);
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumW = 0;
+
+  for (let idx = 0; idx < outW * outH; idx++) {
+    const off = idx * 4;
+    const a = px[off + 3];
+    alphaBytes[idx] = a;
+    if (a > 40) {
+      sumR += px[off] * a;
+      sumG += px[off + 1] * a;
+      sumB += px[off + 2] * a;
+      sumW += a;
+    }
+  }
+
+  const avgInkR = sumW > 0 ? Math.round(sumR / sumW) : 15;
+  const avgInkG = sumW > 0 ? Math.round(sumG / sumW) : 23;
+  const avgInkB = sumW > 0 ? Math.round(sumB / sumW) : 42;
+
+  // Build RGB buffer where transparent pixels adopt average ink color (zero white JPEG DCT ringing!)
+  const rgbCanvas = document.createElement("canvas");
+  rgbCanvas.width = outW;
+  rgbCanvas.height = outH;
+  const rgbCtx = rgbCanvas.getContext("2d");
+  if (!rgbCtx) throw new Error("Canvas 2D context unavailable");
+  const rgbData = rgbCtx.createImageData(outW, outH);
+  const rd = rgbData.data;
+
+  for (let idx = 0; idx < outW * outH; idx++) {
+    const off = idx * 4;
+    const a = px[off + 3];
+    if (a > 12) {
+      rd[off] = px[off];
+      rd[off + 1] = px[off + 1];
+      rd[off + 2] = px[off + 2];
+    } else {
+      rd[off] = avgInkR;
+      rd[off + 1] = avgInkG;
+      rd[off + 2] = avgInkB;
+    }
+    rd[off + 3] = 255;
+  }
+  rgbCtx.putImageData(rgbData, 0, 0);
+
+  const jpegBlob = await new Promise<Blob>((resolve, reject) => {
+    rgbCanvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("Gagal mengonversi JPEG TTD"))),
+      "image/jpeg",
+      0.92
+    );
+  });
+
+  return {
+    dataUrl,
+    jpegBytes: Array.from(new Uint8Array(await jpegBlob.arrayBuffer())),
+    alphaBase64: encodeBytesToBase64(alphaBytes),
+    widthPx: outW,
+    heightPx: outH,
+  };
+}
+
 /**
  * Converts an uploaded signature file — supporting PNG, JPEG, WebP, AND PDF (.pdf) —
- * into a crisp, auto-cropped JPEG payload ready for the Saved Signatures vault and PDF embedding.
- * For PDF files, page 1 is rendered at high resolution via PDF.js and empty white margins
- * around the signature ink are automatically trimmed so it stamps cleanly onto any document.
+ * into a transparent, auto-background-removed & auto-cropped SignaturePayload ready for
+ * both the Saved Signatures vault and true transparent PDF `/SMask` embedding.
  */
 export async function signatureFileToJpegPayload(
   file: File,
-  backgroundColor = "#ffffff"
-): Promise<{ dataUrl: string; jpegBytes: number[]; widthPx: number; heightPx: number }> {
+  options?: { removeBackground?: boolean }
+): Promise<SignaturePayload> {
+  const removeBg = options?.removeBackground ?? true;
   const isPdf =
     file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+
   if (!isPdf) {
-    return imageToJpegPayload(file, backgroundColor);
+    const srcUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Gagal membaca gambar tanda tangan"));
+      el.src = srcUrl;
+    });
+
+    const maxInput = 1600;
+    const scale = Math.min(1, maxInput / Math.max(img.width, img.height, 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context unavailable");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    return extractTransparentSignatureFromCanvas(canvas, removeBg);
   }
 
   const pdfBytes = new Uint8Array(await file.arrayBuffer());
@@ -334,7 +631,6 @@ export async function signatureFileToJpegPayload(
     const page = await pdf.getPage(1);
     const baseVp = page.getViewport({ scale: 1 });
     const longestSide = Math.max(baseVp.width, baseVp.height, 1);
-    // Render crisp high-DPI (~1600px longest side, capped to stay RAM/SSD friendly)
     const scale = Math.max(1.5, Math.min(3.0, 1600 / longestSide));
     const vp = page.getViewport({ scale });
 
@@ -344,74 +640,12 @@ export async function signatureFileToJpegPayload(
     const renderCtx = renderCanvas.getContext("2d", { willReadFrequently: true });
     if (!renderCtx) throw new Error("Canvas 2D context unavailable");
 
-    renderCtx.fillStyle = backgroundColor;
+    renderCtx.fillStyle = "#ffffff";
     renderCtx.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
 
     await page.render({ canvasContext: renderCtx, viewport: vp }).promise;
 
-    // Auto-trim surrounding white margins around the actual signature/stamp ink
-    const w = renderCanvas.width;
-    const h = renderCanvas.height;
-    const imgData = renderCtx.getImageData(0, 0, w, h).data;
-
-    let minX = w;
-    let minY = h;
-    let maxX = -1;
-    let maxY = -1;
-    const threshold = 244;
-
-    for (let y = 0; y < h; y++) {
-      const rowOffset = y * w * 4;
-      for (let x = 0; x < w; x++) {
-        const i = rowOffset + x * 4;
-        if (imgData[i] < threshold || imgData[i + 1] < threshold || imgData[i + 2] < threshold) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    let outCanvas = renderCanvas;
-    if (maxX > minX && maxY > minY) {
-      const pad = Math.max(10, Math.round(Math.min(w, h) * 0.015));
-      const cropX = Math.max(0, minX - pad);
-      const cropY = Math.max(0, minY - pad);
-      const cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
-      const cropH = Math.min(h - cropY, maxY - minY + 1 + pad * 2);
-
-      // Cap final cropped dimensions to 1400px max
-      const outScale = Math.min(1, 1400 / Math.max(cropW, cropH, 1));
-      const outW = Math.max(1, Math.round(cropW * outScale));
-      const outH = Math.max(1, Math.round(cropH * outScale));
-
-      outCanvas = document.createElement("canvas");
-      outCanvas.width = outW;
-      outCanvas.height = outH;
-      const outCtx = outCanvas.getContext("2d");
-      if (outCtx) {
-        outCtx.fillStyle = backgroundColor;
-        outCtx.fillRect(0, 0, outW, outH);
-        outCtx.drawImage(renderCanvas, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
-      }
-    }
-
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      outCanvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error("Gagal mengonversi PDF tanda tangan"))),
-        "image/jpeg",
-        0.92
-      );
-    });
-    const buf = new Uint8Array(await blob.arrayBuffer());
-    const dataUrl = outCanvas.toDataURL("image/jpeg", 0.92);
-    return {
-      dataUrl,
-      jpegBytes: Array.from(buf),
-      widthPx: outCanvas.width,
-      heightPx: outCanvas.height,
-    };
+    return await extractTransparentSignatureFromCanvas(renderCanvas, removeBg);
   } finally {
     await pdf.destroy();
   }
