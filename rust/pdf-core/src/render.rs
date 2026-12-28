@@ -1,9 +1,37 @@
 use std::collections::HashMap;
+use std::io::Write;
 
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 
 use crate::ops::{get_page_geometry, load_document, save_document};
 use crate::types::{CanvasAnnotation, RichDocumentSpec};
+
+/// Zero-dependency RFC 4648 standard base64 decoder for transparent image alpha masks.
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    out
+}
 
 fn parse_hex_color(hex: &str) -> (f32, f32, f32) {
     let trimmed = hex.trim().trim_start_matches('#');
@@ -786,18 +814,48 @@ pub fn apply_annotations_bytes(
                         let im_key = format!("EP_Im_{image_counter}");
                         image_counter += 1;
 
-                        let img_stream = Stream::new(
-                            dictionary! {
-                                "Type" => "XObject",
-                                "Subtype" => "Image",
-                                "Width" => ann.image_width_px as i64,
-                                "Height" => ann.image_height_px as i64,
-                                "ColorSpace" => "DeviceRGB",
-                                "BitsPerComponent" => 8,
-                                "Filter" => "DCTDecode",
-                            },
-                            ann.image_jpeg_bytes.clone(),
-                        );
+                        let expected_pixels =
+                            (ann.image_width_px as usize).saturating_mul(ann.image_height_px as usize);
+                        let mut smask_ref: Option<ObjectId> = None;
+
+                        if !ann.image_alpha_base64.is_empty() && expected_pixels > 0 {
+                            let alpha_raw = decode_base64(&ann.image_alpha_base64);
+                            if alpha_raw.len() == expected_pixels {
+                                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                                if encoder.write_all(&alpha_raw).is_ok() {
+                                    if let Ok(compressed_alpha) = encoder.finish() {
+                                        let smask_stream = Stream::new(
+                                            dictionary! {
+                                                "Type" => "XObject",
+                                                "Subtype" => "Image",
+                                                "Width" => ann.image_width_px as i64,
+                                                "Height" => ann.image_height_px as i64,
+                                                "ColorSpace" => "DeviceGray",
+                                                "BitsPerComponent" => 8,
+                                                "Filter" => "FlateDecode",
+                                            },
+                                            compressed_alpha,
+                                        );
+                                        smask_ref = Some(doc.add_object(smask_stream));
+                                    }
+                                }
+                            }
+                        }
+
+                        let mut img_dict = dictionary! {
+                            "Type" => "XObject",
+                            "Subtype" => "Image",
+                            "Width" => ann.image_width_px as i64,
+                            "Height" => ann.image_height_px as i64,
+                            "ColorSpace" => "DeviceRGB",
+                            "BitsPerComponent" => 8,
+                            "Filter" => "DCTDecode",
+                        };
+                        if let Some(sid) = smask_ref {
+                            img_dict.set("SMask", Object::Reference(sid));
+                        }
+
+                        let img_stream = Stream::new(img_dict, ann.image_jpeg_bytes.clone());
                         let img_id = doc.add_object(img_stream);
                         if let Ok(xdict) = doc.get_dictionary_mut(xobj_dict_id) {
                             xdict.set(im_key.as_str(), Object::Reference(img_id));

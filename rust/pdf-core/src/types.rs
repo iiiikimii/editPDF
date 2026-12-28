@@ -119,6 +119,9 @@ pub struct CanvasAnnotation {
     /// Optional raw JPEG bytes (for image / signature stamps)
     #[serde(default)]
     pub image_jpeg_bytes: Vec<u8>,
+    /// Optional base64-encoded 8-bit grayscale alpha mask (W*H bytes) for transparent PNG/TTD /SMask
+    #[serde(default)]
+    pub image_alpha_base64: String,
     #[serde(default)]
     pub image_width_px: u32,
     #[serde(default)]
