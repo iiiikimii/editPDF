@@ -525,8 +525,8 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               Koleksi Tanda Tangan Saya
             </h3>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Mendukung PNG, JPG, &amp; PDF — background otomatis dihapus (transparan) &amp;
-              dipotong rapi.
+              Mendukung PNG, JPG, PDF, &amp; Word (.docx) — background otomatis dihapus (transparan)
+              &amp; dipotong rapi.
             </p>
             <div className="mt-2.5 flex gap-1.5">
               <button
@@ -536,7 +536,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                 className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#2b579a] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1e437a] disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" />
-                {uploadingSig ? "Memproses..." : "Upload PNG/PDF"}
+                {uploadingSig ? "Memproses..." : "Upload TTD"}
               </button>
               <button
                 type="button"
@@ -554,7 +554,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
             <input
               ref={sigUploadRef}
               type="file"
-              accept="image/*,.pdf,application/pdf"
+              accept="image/*,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               className="hidden"
               onChange={(e) => void handleDirectSigUpload(e)}
             />

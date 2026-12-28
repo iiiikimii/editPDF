@@ -377,88 +377,114 @@ export async function extractTransparentSignatureFromCanvas(
   const imageData = workCtx.getImageData(0, 0, w, h);
   const data = imageData.data;
 
-  // 1. Sample border pixels to detect whether image already has alpha OR needs adaptive paper removal
-  const borderR: number[] = [];
-  const borderG: number[] = [];
-  const borderB: number[] = [];
-  let borderTransparent = 0;
-  let borderTotal = 0;
+  // 1. Find the tight bounding box of all non-transparent pixels (alpha > 20)
+  //    so we accurately detect whether the image is ALREADY a cut-out transparent signature
+  //    OR an opaque paper/white rectangle (even if pasted inside a transparent PDF/DOCX page!).
+  let visMinX = w;
+  let visMinY = h;
+  let visMaxX = -1;
+  let visMaxY = -1;
+  let opaqueCount = 0;
 
-  const sampleBorder = (x: number, y: number) => {
-    const i = (y * w + x) * 4;
-    borderTotal++;
-    if (data[i + 3] < 40) {
-      borderTransparent++;
-    } else {
-      borderR.push(data[i]);
-      borderG.push(data[i + 1]);
-      borderB.push(data[i + 2]);
-    }
-  };
-
-  const stepX = Math.max(1, Math.floor(w / 48));
-  const stepY = Math.max(1, Math.floor(h / 48));
-  for (let x = 0; x < w; x += stepX) {
-    sampleBorder(x, 0);
-    sampleBorder(x, h - 1);
-  }
-  for (let y = 0; y < h; y += stepY) {
-    sampleBorder(0, y);
-    sampleBorder(w - 1, y);
-  }
-
-  const alreadyTransparent = borderTotal > 0 && borderTransparent / borderTotal > 0.12;
-
-  if (!alreadyTransparent && borderR.length > 0) {
-    borderR.sort((a, b) => a - b);
-    borderG.sort((a, b) => a - b);
-    borderB.sort((a, b) => a - b);
-    const mid = Math.floor(borderR.length / 2);
-    const bgR = borderR[mid] ?? 255;
-    const bgG = borderG[mid] ?? 255;
-    const bgB = borderB[mid] ?? 255;
-    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-    const bgChroma = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
-
-    // Adaptive thresholds: clean white scans/PDFs vs slightly gray/warm phone photos of paper
-    const isBrightCleanBg = bgLum > 232 && bgChroma < 18;
-    const lowT = isBrightCleanBg ? 22 : 34;
-    const highT = isBrightCleanBg ? 74 : 92;
-    const span = Math.max(1, highT - lowT);
-
-    for (let i = 0; i < data.length; i += 4) {
-      const origA = data[i + 3];
-      if (origA < 10) {
-        data[i + 3] = 0;
-        continue;
+  for (let y = 0; y < h; y++) {
+    const rowOffset = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[rowOffset + x * 4 + 3] > 20) {
+        opaqueCount++;
+        if (x < visMinX) visMinX = x;
+        if (x > visMaxX) visMaxX = x;
+        if (y < visMinY) visMinY = y;
+        if (y > visMaxY) visMaxY = y;
       }
+    }
+  }
 
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const dr = r - bgR;
-      const dg = g - bgG;
-      const db = b - bgB;
-      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      const chromaDiff = Math.max(0, chroma - bgChroma);
-      const darkness = Math.max(0, bgLum - lum);
+  const bboxArea =
+    visMaxX >= visMinX && visMaxY >= visMinY
+      ? Math.max(1, (visMaxX - visMinX + 1) * (visMaxY - visMinY + 1))
+      : w * h;
+  const opaqueFillRatio = opaqueCount / bboxArea;
+  const alreadyCutoutTransparent = opaqueFillRatio < 0.58 && visMaxX > visMinX;
 
-      const inkScore = Math.max(darkness * 1.18, dist * 0.85, chromaDiff * 1.45);
-      const t = Math.max(0, Math.min(1, (inkScore - lowT) / span));
-      // Smoothstep S-curve for crisp anti-aliased strokes and zero paper-grain speckle
-      const smooth = t * t * (3 - 2 * t);
-      const finalAlpha = Math.round(smooth * origA);
-      data[i + 3] = finalAlpha;
+  if (!alreadyCutoutTransparent && visMaxX >= visMinX && visMaxY >= visMinY) {
+    // Sample opaque pixels along the perimeter of the visible bounding box to get the exact paper color
+    const borderR: number[] = [];
+    const borderG: number[] = [];
+    const borderB: number[] = [];
 
-      // Un-premultiply anti-aliased edge pixels to remove white paper fringes
-      if (finalAlpha > 8 && finalAlpha < 248) {
-        const aNorm = finalAlpha / 255;
-        const safeA = Math.max(0.28, aNorm);
-        data[i] = Math.max(0, Math.min(255, Math.round((r - bgR * (1 - aNorm)) / safeA)));
-        data[i + 1] = Math.max(0, Math.min(255, Math.round((g - bgG * (1 - aNorm)) / safeA)));
-        data[i + 2] = Math.max(0, Math.min(255, Math.round((b - bgB * (1 - aNorm)) / safeA)));
+    const sampleBorder = (x: number, y: number) => {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] > 180) {
+        borderR.push(data[i]);
+        borderG.push(data[i + 1]);
+        borderB.push(data[i + 2]);
+      }
+    };
+
+    const bw = visMaxX - visMinX + 1;
+    const bh = visMaxY - visMinY + 1;
+    const stepX = Math.max(1, Math.floor(bw / 48));
+    const stepY = Math.max(1, Math.floor(bh / 48));
+    for (let x = visMinX; x <= visMaxX; x += stepX) {
+      sampleBorder(x, visMinY);
+      sampleBorder(x, visMaxY);
+    }
+    for (let y = visMinY; y <= visMaxY; y += stepY) {
+      sampleBorder(visMinX, y);
+      sampleBorder(visMaxX, y);
+    }
+
+    if (borderR.length > 0) {
+      borderR.sort((a, b) => a - b);
+      borderG.sort((a, b) => a - b);
+      borderB.sort((a, b) => a - b);
+      const mid = Math.floor(borderR.length / 2);
+      const bgR = borderR[mid] ?? 255;
+      const bgG = borderG[mid] ?? 255;
+      const bgB = borderB[mid] ?? 255;
+      const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+      const bgChroma = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
+
+      // Adaptive thresholds: clean white scans/PDFs vs slightly gray/warm phone photos of paper
+      const isBrightCleanBg = bgLum > 232 && bgChroma < 18;
+      const lowT = isBrightCleanBg ? 22 : 34;
+      const highT = isBrightCleanBg ? 74 : 92;
+      const span = Math.max(1, highT - lowT);
+
+      for (let i = 0; i < data.length; i += 4) {
+        const origA = data[i + 3];
+        if (origA < 10) {
+          data[i + 3] = 0;
+          continue;
+        }
+
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const dr = r - bgR;
+        const dg = g - bgG;
+        const db = b - bgB;
+        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        const chromaDiff = Math.max(0, chroma - bgChroma);
+        const darkness = Math.max(0, bgLum - lum);
+
+        const inkScore = Math.max(darkness * 1.18, dist * 0.85, chromaDiff * 1.45);
+        const t = Math.max(0, Math.min(1, (inkScore - lowT) / span));
+        // Smoothstep S-curve for crisp anti-aliased strokes and zero paper-grain speckle
+        const smooth = t * t * (3 - 2 * t);
+        const finalAlpha = Math.round(smooth * origA);
+        data[i + 3] = finalAlpha;
+
+        // Un-premultiply anti-aliased edge pixels to remove white paper fringes
+        if (finalAlpha > 8 && finalAlpha < 248) {
+          const aNorm = finalAlpha / 255;
+          const safeA = Math.max(0.28, aNorm);
+          data[i] = Math.max(0, Math.min(255, Math.round((r - bgR * (1 - aNorm)) / safeA)));
+          data[i + 1] = Math.max(0, Math.min(255, Math.round((g - bgG * (1 - aNorm)) / safeA)));
+          data[i + 2] = Math.max(0, Math.min(255, Math.round((b - bgB * (1 - aNorm)) / safeA)));
+        }
       }
     }
   }
@@ -579,8 +605,32 @@ export async function extractTransparentSignatureFromCanvas(
   };
 }
 
+async function decodeImageUrlToSignaturePayload(
+  srcUrl: string,
+  removeBg: boolean
+): Promise<SignaturePayload> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Gagal membaca gambar tanda tangan"));
+    el.src = srcUrl;
+  });
+
+  const maxInput = 1600;
+  const scale = Math.min(1, maxInput / Math.max(img.width, img.height, 1));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D context unavailable");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  return extractTransparentSignatureFromCanvas(canvas, removeBg);
+}
+
 /**
- * Converts an uploaded signature file — supporting PNG, JPEG, WebP, AND PDF (.pdf) —
+ * Converts an uploaded signature file — supporting PNG, JPEG, WebP, PDF (.pdf), AND Word (.docx) —
  * into a transparent, auto-background-removed & auto-cropped SignaturePayload ready for
  * both the Saved Signatures vault and true transparent PDF `/SMask` embedding.
  */
@@ -589,8 +639,21 @@ export async function signatureFileToJpegPayload(
   options?: { removeBackground?: boolean }
 ): Promise<SignaturePayload> {
   const removeBg = options?.removeBackground ?? true;
-  const isPdf =
-    file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  const lower = file.name.toLowerCase();
+  const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
+  const isDocx =
+    file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    lower.endsWith(".docx");
+
+  if (isDocx) {
+    const arrayBuffer = await file.arrayBuffer();
+    const res = await mammoth.convertToHtml({ arrayBuffer });
+    const match = res.value.match(/<img[^>]+src="(data:image\/[^"]+)"/i);
+    if (!match?.[1]) {
+      throw new Error("File Word (.docx) ini tidak berisi gambar tanda tangan.");
+    }
+    return decodeImageUrlToSignaturePayload(match[1], removeBg);
+  }
 
   if (!isPdf) {
     const srcUrl = await new Promise<string>((resolve, reject) => {
@@ -599,25 +662,7 @@ export async function signatureFileToJpegPayload(
       reader.onerror = () => reject(reader.error);
       reader.readAsDataURL(file);
     });
-
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Gagal membaca gambar tanda tangan"));
-      el.src = srcUrl;
-    });
-
-    const maxInput = 1600;
-    const scale = Math.min(1, maxInput / Math.max(img.width, img.height, 1));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas 2D context unavailable");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-    return extractTransparentSignatureFromCanvas(canvas, removeBg);
+    return decodeImageUrlToSignaturePayload(srcUrl, removeBg);
   }
 
   const pdfBytes = new Uint8Array(await file.arrayBuffer());
@@ -640,10 +685,15 @@ export async function signatureFileToJpegPayload(
     const renderCtx = renderCanvas.getContext("2d", { willReadFrequently: true });
     if (!renderCtx) throw new Error("Canvas 2D context unavailable");
 
-    renderCtx.fillStyle = "#ffffff";
-    renderCtx.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
+    // Render onto a transparent canvas first so vector/transparent PDFs keep lossless alpha,
+    // while opaque white-background PDFs are cleanly stripped by extractTransparentSignatureFromCanvas
+    renderCtx.clearRect(0, 0, renderCanvas.width, renderCanvas.height);
 
-    await page.render({ canvasContext: renderCtx, viewport: vp }).promise;
+    await page.render({
+      canvasContext: renderCtx,
+      viewport: vp,
+      background: "rgba(0,0,0,0)",
+    }).promise;
 
     return await extractTransparentSignatureFromCanvas(renderCanvas, removeBg);
   } finally {

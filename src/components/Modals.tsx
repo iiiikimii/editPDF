@@ -640,13 +640,13 @@ export function SignatureModal({
                 <span className="text-sm font-semibold">
                   {uploadingFile
                     ? "Menghapus background & memproses TTD..."
-                    : "Upload tanda tangan (PNG, JPG, WebP, atau PDF)"}
+                    : "Upload tanda tangan (PNG, JPG, PDF, atau Word .docx)"}
                 </span>
                 <span className="text-xs text-slate-500">
                   Background kertas/putih otomatis dihapus &amp; dipotong rapi mengikuti tinta TTD
                 </span>
                 <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
-                  {["PDF (.pdf)", "PNG", "JPG / JPEG", "WebP"].map((fmt) => (
+                  {["PDF (.pdf)", "Word (.docx)", "PNG", "JPG / JPEG", "WebP"].map((fmt) => (
                     <span
                       key={fmt}
                       className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
@@ -658,7 +658,7 @@ export function SignatureModal({
                 <input
                   type="file"
                   disabled={uploadingFile}
-                  accept="image/*,.pdf,application/pdf"
+                  accept="image/*,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   className="hidden"
                   onChange={handleUpload}
                 />
