@@ -927,7 +927,9 @@ pub fn add_watermark_bytes(
     save_document(&mut doc)
 }
 
-/// Generates a clean multi-page vector PDF from structured Word-like document blocks.
+/// Generates a clean multi-page vector PDF from structured Word-like document blocks,
+/// preserving exact page margins, Adobe AFM character widths, Rata Kanan-Kiri (`Tw` justify),
+/// Word tab stops (`\t` on 36pt grid), blank spacing lines (`spacer`), and multi-column tables (`table_row`).
 pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, String> {
     let page_w = if spec.page_width > 100.0 {
         spec.page_width
@@ -939,10 +941,18 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
     } else {
         841.89
     };
-    let margin = spec.margin.clamp(24.0, 144.0);
-    let content_w = (page_w - margin * 2.0).max(120.0);
-    let top_y = page_h - margin;
-    let bottom_y = margin + 22.0;
+    let default_m = spec.margin.clamp(24.0, 144.0);
+    let margin_top = spec.margin_top.unwrap_or(default_m).clamp(24.0, 144.0);
+    let margin_right = spec.margin_right.unwrap_or(default_m).clamp(24.0, 144.0);
+    let margin_bottom = spec.margin_bottom.unwrap_or(default_m).clamp(24.0, 144.0);
+    let margin_left = spec.margin_left.unwrap_or(default_m).clamp(24.0, 144.0);
+    let content_w = (page_w - margin_left - margin_right).max(120.0);
+    let top_y = page_h - margin_top;
+    let bottom_y = if !spec.footer_text.trim().is_empty() || spec.show_page_numbers {
+        (margin_bottom + 14.0).min(page_h * 0.25)
+    } else {
+        margin_bottom
+    };
 
     let mut page_streams: Vec<String> = vec![String::new()];
     let mut cursor_y = top_y;
@@ -958,6 +968,19 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
             numbered_idx = 0;
         }
 
+        // Empty blank paragraph / vertical spacer (matches Word Enter-spacing cleanly)
+        if block.kind == "spacer" {
+            if cursor_y < top_y - 1.0 {
+                let fs = block.font_size.unwrap_or(spec.body_font_size).clamp(7.0, 48.0);
+                let lh = block.line_height.unwrap_or(spec.line_height).clamp(1.05, 2.2);
+                let step = block.space_after.unwrap_or(fs * lh);
+                if cursor_y - step >= bottom_y {
+                    cursor_y -= step;
+                }
+            }
+            continue;
+        }
+
         if block.kind == "divider" {
             if cursor_y - 18.0 < bottom_y {
                 start_new_page(&mut page_streams, &mut cursor_y);
@@ -965,39 +988,211 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
             let y_line = cursor_y - 8.0;
             if let Some(stream) = page_streams.last_mut() {
                 stream.push_str(&format!(
-                    "q 0.80 0.84 0.88 RG 0.8 w {margin:.2} {y_line:.2} m {:.2} {y_line:.2} l S Q\n",
-                    page_w - margin
+                    "q 0.80 0.84 0.88 RG 0.8 w {margin_left:.2} {y_line:.2} m {:.2} {y_line:.2} l S Q\n",
+                    page_w - margin_right
                 ));
             }
             cursor_y -= 20.0;
             continue;
         }
 
-        let (font_size, is_bold, is_italic, space_before, space_after, indent_x, prefix) =
+        // Multi-column table row (supports borderless Word signature blocks & bordered tables)
+        if block.kind == "table_row" && !block.cells.is_empty() {
+            let cell_count = block.cells.len();
+            let total_frac: f32 = block
+                .cells
+                .iter()
+                .map(|c| if c.width_frac > 0.01 { c.width_frac } else { 1.0 / cell_count as f32 })
+                .sum();
+            let pad_x = if block.show_borders { 5.0_f32 } else { 3.0_f32 };
+            let pad_y = if block.show_borders { 4.0_f32 } else { 2.0_f32 };
+            let row_lh = block.line_height.unwrap_or(spec.line_height).clamp(1.1, 2.0);
+            let default_cell_fs = block.font_size.unwrap_or(spec.body_font_size).clamp(7.0, 48.0);
+
+            struct LaidCell {
+                x: f32,
+                w: f32,
+                lines: Vec<WrappedLine>,
+                font_key: &'static str,
+                font_family: String,
+                font_size: f32,
+                bold: bool,
+                underline: bool,
+                align: String,
+                color: (f32, f32, f32),
+                leading: f32,
+            }
+
+            let mut laid: Vec<LaidCell> = Vec::with_capacity(cell_count);
+            let mut cur_x = margin_left + block.indent_left.max(0.0);
+            let avail_table_w = (content_w - block.indent_left.max(0.0)).max(80.0);
+            let mut max_cell_h = default_cell_fs * row_lh;
+
+            for cell in &block.cells {
+                let raw_frac = if cell.width_frac > 0.01 {
+                    cell.width_frac
+                } else {
+                    1.0 / cell_count as f32
+                };
+                let col_w = (avail_table_w * (raw_frac / total_frac.max(0.01))).max(24.0);
+                let cell_fam = cell
+                    .font_family
+                    .as_deref()
+                    .or(block.font_family.as_deref())
+                    .unwrap_or(&spec.font_family)
+                    .to_string();
+                let cell_fs = cell.font_size.unwrap_or(default_cell_fs).clamp(7.0, 48.0);
+                let cell_bold = cell.bold || block.bold;
+                let cell_italic = cell.italic || block.italic;
+                let (font_key, _) = select_font_key(&cell_fam, cell_bold, cell_italic);
+                let leading = cell_fs * row_lh;
+                let inner_w = (col_w - pad_x * 2.0).max(16.0);
+
+                let lines = if cell.text.trim().is_empty() {
+                    // Empty cell (e.g. signature space row) still reserves vertical height!
+                    let empty_count = cell.text.matches('\n').count() + 1;
+                    (0..empty_count)
+                        .map(|_| WrappedLine {
+                            text: String::new(),
+                            is_first_line: true,
+                            is_last_line: true,
+                        })
+                        .collect()
+                } else {
+                    wrap_paragraph_exact(&cell.text, inner_w, 0.0, &cell_fam, cell_fs, cell_bold)
+                };
+
+                let h_needed = (lines.len().max(1) as f32) * leading;
+                if h_needed > max_cell_h {
+                    max_cell_h = h_needed;
+                }
+                let color = if cell.color.is_empty() {
+                    if block.color.is_empty() {
+                        (0.06, 0.09, 0.16)
+                    } else {
+                        parse_hex_color(&block.color)
+                    }
+                } else {
+                    parse_hex_color(&cell.color)
+                };
+
+                laid.push(LaidCell {
+                    x: cur_x,
+                    w: col_w,
+                    lines,
+                    font_key,
+                    font_family: cell_fam,
+                    font_size: cell_fs,
+                    bold: cell_bold,
+                    underline: cell.underline,
+                    align: cell.align.clone(),
+                    color,
+                    leading,
+                });
+                cur_x += col_w;
+            }
+
+            let row_h = max_cell_h + pad_y * 2.0;
+            let sp_before = block.space_before.unwrap_or(0.0).max(0.0);
+            if cursor_y < top_y - 1.0 && sp_before > 0.0 {
+                cursor_y -= sp_before;
+            }
+            if cursor_y - row_h < bottom_y {
+                start_new_page(&mut page_streams, &mut cursor_y);
+            }
+
+            let row_top = cursor_y;
+            let row_bottom = cursor_y - row_h;
+
+            if let Some(stream) = page_streams.last_mut() {
+                for lc in &laid {
+                    if block.show_borders {
+                        stream.push_str(&format!(
+                            "q 0.78 0.82 0.87 RG 0.5 w {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                            lc.x, row_bottom, lc.w, row_h
+                        ));
+                    }
+                    let inner_w = (lc.w - pad_x * 2.0).max(16.0);
+                    let mut ly = row_top - pad_y;
+                    let (r, g, b) = lc.color;
+                    for wl in &lc.lines {
+                        if !wl.text.is_empty() {
+                            let baseline_y = ly - lc.font_size * 0.88;
+                            let line_w = measure_pdf_text_width_pt(
+                                &wl.text,
+                                &lc.font_family,
+                                lc.font_size,
+                                lc.bold,
+                            );
+                            let spaces = wl.text.chars().filter(|&c| c == ' ').count();
+                            let use_justify = lc.align == "justify" && !wl.is_last_line && spaces > 0;
+                            let tw = if use_justify {
+                                let extra = (inner_w - line_w).max(0.0);
+                                let per_sp = extra / spaces as f32;
+                                if per_sp <= lc.font_size * 1.4 { per_sp } else { 0.0 }
+                            } else {
+                                0.0
+                            };
+                            let lx = match lc.align.as_str() {
+                                "center" => lc.x + pad_x + ((inner_w - line_w).max(0.0) * 0.5),
+                                "right" => lc.x + pad_x + (inner_w - line_w).max(0.0),
+                                _ => lc.x + pad_x,
+                            };
+                            let escaped = pdf_escape_winansi(&wl.text);
+                            stream.push_str(&format!(
+                                "BT /{} {:.2} Tf {:.3} Tw {r:.3} {g:.3} {b:.3} rg {lx:.2} {baseline_y:.2} Td ({escaped}) Tj 0 Tw ET\n",
+                                lc.font_key, lc.font_size, tw
+                            ));
+                            if lc.underline {
+                                let uy = baseline_y - lc.font_size * 0.14;
+                                let uw = if tw > 0.0 { inner_w } else { line_w };
+                                stream.push_str(&format!(
+                                    "q {r:.3} {g:.3} {b:.3} RG {:.2} w {lx:.2} {uy:.2} m {:.2} {uy:.2} l S Q\n",
+                                    (lc.font_size * 0.06).max(0.6),
+                                    lx + uw
+                                ));
+                            }
+                        }
+                        ly -= lc.leading;
+                    }
+                }
+            }
+
+            cursor_y = row_bottom - block.space_after.unwrap_or(0.0).max(0.0);
+            continue;
+        }
+
+        let block_font = block
+            .font_family
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&spec.font_family);
+
+        let (font_size, is_bold, is_italic, def_before, def_after, def_indent, prefix) =
             match block.kind.as_str() {
                 "heading1" => (
-                    block.font_size.unwrap_or(spec.body_font_size * 1.95),
+                    block.font_size.unwrap_or(spec.body_font_size * 1.65),
                     true,
                     block.italic,
-                    14.0,
-                    8.0,
-                    0.0,
-                    String::new(),
-                ),
-                "heading2" => (
-                    block.font_size.unwrap_or(spec.body_font_size * 1.48),
-                    true,
-                    block.italic,
-                    12.0,
+                    10.0,
                     6.0,
                     0.0,
                     String::new(),
                 ),
-                "heading3" => (
-                    block.font_size.unwrap_or(spec.body_font_size * 1.22),
+                "heading2" => (
+                    block.font_size.unwrap_or(spec.body_font_size * 1.35),
                     true,
                     block.italic,
                     8.0,
+                    5.0,
+                    0.0,
+                    String::new(),
+                ),
+                "heading3" => (
+                    block.font_size.unwrap_or(spec.body_font_size * 1.15),
+                    true,
+                    block.italic,
+                    6.0,
                     4.0,
                     0.0,
                     String::new(),
@@ -1006,10 +1201,10 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
                     block.font_size.unwrap_or(spec.body_font_size),
                     block.bold,
                     block.italic,
-                    2.0,
-                    4.0,
-                    18.0,
-                    "\u{2022} ".to_string(),
+                    1.0,
+                    3.0,
+                    22.0,
+                    "\u{2022}  ".to_string(),
                 ),
                 "numbered" => {
                     numbered_idx += 1;
@@ -1017,18 +1212,18 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
                         block.font_size.unwrap_or(spec.body_font_size),
                         block.bold,
                         block.italic,
-                        2.0,
-                        4.0,
-                        18.0,
-                        format!("{numbered_idx}. "),
+                        1.0,
+                        3.0,
+                        22.0,
+                        format!("{numbered_idx}.  "),
                     )
                 }
                 "quote" => (
                     block.font_size.unwrap_or(spec.body_font_size),
                     block.bold,
                     true,
+                    5.0,
                     6.0,
-                    8.0,
                     16.0,
                     String::new(),
                 ),
@@ -1036,23 +1231,25 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
                     block.font_size.unwrap_or(spec.body_font_size),
                     block.bold,
                     block.italic,
-                    2.0,
-                    8.0,
+                    0.0,
+                    6.0,
                     0.0,
                     String::new(),
                 ),
             };
 
-        let (font_key, _) = select_font_key(&spec.font_family, is_bold, is_italic);
-        let leading = font_size * spec.line_height.clamp(1.15, 2.2);
-        let full_text = if prefix.is_empty() {
-            block.text.clone()
+        let space_before = block.space_before.unwrap_or(def_before).max(0.0);
+        let space_after = block.space_after.unwrap_or(def_after).max(0.0);
+        let indent_x = if block.indent_left > 0.01 {
+            block.indent_left
         } else {
-            format!("{prefix}{}", block.text)
+            def_indent
         };
+        let first_indent = block.first_line_indent.max(0.0);
 
-        let effective_w = (content_w - indent_x).max(80.0);
-        let lines = wrap_text(&full_text, effective_w, &spec.font_family, font_size, is_bold);
+        let (font_key, _) = select_font_key(block_font, is_bold, is_italic);
+        let block_lh = block.line_height.unwrap_or(spec.line_height).clamp(1.08, 2.2);
+        let leading = font_size * block_lh;
         let (r, g, b) = if block.color.is_empty() {
             if block.kind == "quote" {
                 (0.28, 0.33, 0.41)
@@ -1067,33 +1264,130 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
             cursor_y -= space_before;
         }
 
+        // Exact Word Tab-Stop layout when the paragraph contains literal `\t` characters
+        // (e.g. "NPM\t: 50423698" or "Mengetahui,\t\t\t\t\t\t\t\tHormat kami,")
+        if block.text.contains('\t') && prefix.is_empty() {
+            let tab_step = 36.0_f32; // Word default 0.5-inch (720 twips) tab grid
+            for raw_line in block.text.split('\n') {
+                if cursor_y - leading < bottom_y {
+                    start_new_page(&mut page_streams, &mut cursor_y);
+                }
+                let text_y = cursor_y - font_size * 0.88;
+                let mut cur_x = margin_left + indent_x;
+
+                if let Some(stream) = page_streams.last_mut() {
+                    for (seg_idx, seg) in raw_line.split('\t').enumerate() {
+                        if seg_idx > 0 {
+                            let rel = (cur_x - margin_left).max(0.0);
+                            let next_stop = ((rel / tab_step).floor() + 1.0) * tab_step;
+                            cur_x = (margin_left + next_stop).min(page_w - margin_right - 12.0);
+                        }
+                        if !seg.is_empty() {
+                            let escaped = pdf_escape_winansi(seg);
+                            let seg_w = measure_pdf_text_width_pt(seg, block_font, font_size, is_bold);
+                            stream.push_str(&format!(
+                                "BT /{font_key} {font_size:.2} Tf {r:.3} {g:.3} {b:.3} rg {cur_x:.2} {text_y:.2} Td ({escaped}) Tj ET\n"
+                            ));
+                            if block.underline {
+                                let uy = text_y - font_size * 0.14;
+                                stream.push_str(&format!(
+                                    "q {r:.3} {g:.3} {b:.3} RG {:.2} w {cur_x:.2} {uy:.2} m {:.2} {uy:.2} l S Q\n",
+                                    (font_size * 0.06).max(0.6),
+                                    cur_x + seg_w
+                                ));
+                            }
+                            cur_x += seg_w;
+                        }
+                    }
+                }
+                cursor_y -= leading;
+            }
+            cursor_y -= space_after;
+            continue;
+        }
+
+        // Standard / List / Justified paragraph with exact Adobe AFM wrapping
+        let prefix_w = if prefix.is_empty() {
+            0.0
+        } else {
+            measure_pdf_text_width_pt(&prefix, block_font, font_size, is_bold)
+        };
+        let effective_w = (content_w - indent_x - prefix_w).max(80.0);
+        let wrapped = wrap_paragraph_exact(
+            &block.text,
+            effective_w,
+            if prefix.is_empty() { first_indent } else { 0.0 },
+            block_font,
+            font_size,
+            is_bold,
+        );
+
         let quote_start_y = cursor_y;
         let quote_start_page = page_streams.len() - 1;
 
-        for line in &lines {
+        for (line_idx, wl) in wrapped.iter().enumerate() {
             if cursor_y - leading < bottom_y {
                 start_new_page(&mut page_streams, &mut cursor_y);
             }
-            let text_y = cursor_y - font_size;
-            let approx_line_w =
-                line.chars().count() as f32 * approx_char_width(&spec.font_family, font_size, is_bold);
-            let x_pos = match block.align.as_str() {
-                "center" => margin + indent_x + ((effective_w - approx_line_w).max(0.0) * 0.5),
-                "right" => margin + indent_x + (effective_w - approx_line_w).max(0.0),
-                _ => margin + indent_x,
-            };
+            let text_y = cursor_y - font_size * 0.88;
 
-            let escaped = pdf_escape_winansi(line);
-            if let Some(stream) = page_streams.last_mut() {
-                stream.push_str(&format!(
-                    "BT /{font_key} {font_size:.2} Tf {r:.3} {g:.3} {b:.3} rg {x_pos:.2} {text_y:.2} Td ({escaped}) Tj ET\n"
-                ));
+            // Draw list bullet/number cleanly on line 0 with hanging indent for continuation lines
+            if line_idx == 0 && !prefix.is_empty() {
+                let px = margin_left + indent_x;
+                let esc_pref = pdf_escape_winansi(&prefix);
+                if let Some(stream) = page_streams.last_mut() {
+                    stream.push_str(&format!(
+                        "BT /{font_key} {font_size:.2} Tf {r:.3} {g:.3} {b:.3} rg {px:.2} {text_y:.2} Td ({esc_pref}) Tj ET\n"
+                    ));
+                }
+            }
+
+            if !wl.text.is_empty() {
+                let base_x = margin_left + indent_x + prefix_w;
+                let line_indent = if wl.is_first_line && prefix.is_empty() {
+                    first_indent
+                } else {
+                    0.0
+                };
+                let avail_w = (effective_w - line_indent).max(40.0);
+                let line_w = measure_pdf_text_width_pt(&wl.text, block_font, font_size, is_bold);
+                let spaces = wl.text.chars().filter(|&c| c == ' ').count();
+                let use_justify = block.align == "justify" && !wl.is_last_line && spaces > 0;
+                let tw = if use_justify {
+                    let extra = (avail_w - line_w).max(0.0);
+                    let per_sp = extra / spaces as f32;
+                    if per_sp <= font_size * 1.4 { per_sp } else { 0.0 }
+                } else {
+                    0.0
+                };
+
+                let x_pos = match block.align.as_str() {
+                    "center" => base_x + ((effective_w - line_w).max(0.0) * 0.5),
+                    "right" => base_x + (effective_w - line_w).max(0.0),
+                    _ => base_x + line_indent,
+                };
+
+                let escaped = pdf_escape_winansi(&wl.text);
+                if let Some(stream) = page_streams.last_mut() {
+                    stream.push_str(&format!(
+                        "BT /{font_key} {font_size:.2} Tf {tw:.3} Tw {r:.3} {g:.3} {b:.3} rg {x_pos:.2} {text_y:.2} Td ({escaped}) Tj 0 Tw ET\n"
+                    ));
+                    if block.underline {
+                        let uy = text_y - font_size * 0.14;
+                        let uw = if tw > 0.0 { avail_w } else { line_w };
+                        stream.push_str(&format!(
+                            "q {r:.3} {g:.3} {b:.3} RG {:.2} w {x_pos:.2} {uy:.2} m {:.2} {uy:.2} l S Q\n",
+                            (font_size * 0.06).max(0.6),
+                            x_pos + uw
+                        ));
+                    }
+                }
             }
             cursor_y -= leading;
         }
 
         if block.kind == "quote" && quote_start_page == page_streams.len() - 1 {
-            let bar_x = margin + 4.0;
+            let bar_x = margin_left + 4.0;
             if let Some(stream) = page_streams.last_mut() {
                 stream.push_str(&format!(
                     "q 0.17 0.34 0.60 RG 2.5 w {bar_x:.2} {:.2} m {bar_x:.2} {:.2} l S Q\n",
@@ -1143,24 +1437,24 @@ pub fn create_document_pdf_bytes(spec: &RichDocumentSpec) -> Result<Vec<u8>, Str
         let page_num = idx + 1;
 
         if !spec.header_text.trim().is_empty() {
-            let hy = page_h - (margin * 0.52);
+            let hy = page_h - (margin_top * 0.52);
             let esc = pdf_escape_winansi(&spec.header_text);
             stream_str.push_str(&format!(
-                "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin:.2} {hy:.2} Td ({esc}) Tj ET\n"
+                "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin_left:.2} {hy:.2} Td ({esc}) Tj ET\n"
             ));
         }
 
-        let footer_y = margin * 0.48;
+        let footer_y = (margin_bottom * 0.48).max(16.0);
         if !spec.footer_text.trim().is_empty() {
             let esc = pdf_escape_winansi(&spec.footer_text);
             stream_str.push_str(&format!(
-                "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin:.2} {footer_y:.2} Td ({esc}) Tj ET\n"
+                "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {margin_left:.2} {footer_y:.2} Td ({esc}) Tj ET\n"
             ));
         }
         if spec.show_page_numbers {
             let label = format!("Page {page_num} of {total_pages}");
-            let label_w = label.len() as f32 * 4.8;
-            let px = (page_w - margin - label_w).max(margin);
+            let label_w = measure_pdf_text_width_pt(&label, "Helvetica", 9.0, false);
+            let px = (page_w - margin_right - label_w).max(margin_left);
             stream_str.push_str(&format!(
                 "BT /EP_H 9 Tf 0.45 0.50 0.58 rg {px:.2} {footer_y:.2} Td ({label}) Tj ET\n"
             ));

@@ -152,10 +152,33 @@ fn default_line_height_ann() -> f32 {
     1.28
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RichTableCell {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub width_frac: f32,
+    #[serde(default = "default_align")]
+    pub align: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub color: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RichBlock {
-    /// "heading1" | "heading2" | "heading3" | "paragraph" | "bullet" | "numbered" | "quote" | "divider"
+    /// "heading1" | "heading2" | "heading3" | "paragraph" | "bullet" | "numbered" | "quote" | "divider" | "spacer" | "table_row"
     pub kind: String,
     #[serde(default)]
     pub text: String,
@@ -163,13 +186,31 @@ pub struct RichBlock {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
-    /// "left" | "center" | "right"
+    #[serde(default)]
+    pub underline: bool,
+    /// "left" | "center" | "right" | "justify"
     #[serde(default = "default_align")]
     pub align: String,
     #[serde(default)]
     pub color: String,
     #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
     pub font_size: Option<f32>,
+    #[serde(default)]
+    pub indent_left: f32,
+    #[serde(default)]
+    pub first_line_indent: f32,
+    #[serde(default)]
+    pub space_before: Option<f32>,
+    #[serde(default)]
+    pub space_after: Option<f32>,
+    #[serde(default)]
+    pub line_height: Option<f32>,
+    #[serde(default)]
+    pub cells: Vec<RichTableCell>,
+    #[serde(default)]
+    pub show_borders: bool,
 }
 
 fn default_align() -> String {
@@ -191,6 +232,14 @@ pub struct RichDocumentSpec {
     pub page_height: f32,
     #[serde(default = "default_margin")]
     pub margin: f32,
+    #[serde(default)]
+    pub margin_top: Option<f32>,
+    #[serde(default)]
+    pub margin_right: Option<f32>,
+    #[serde(default)]
+    pub margin_bottom: Option<f32>,
+    #[serde(default)]
+    pub margin_left: Option<f32>,
     /// "Helvetica" | "Times-Roman" | "Courier"
     #[serde(default = "default_font")]
     pub font_family: String,
