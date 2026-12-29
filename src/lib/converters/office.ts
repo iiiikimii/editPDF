@@ -1,11 +1,17 @@
 import {
   AlignmentType,
+  BorderStyle,
   Document,
   HeadingLevel,
   Packer,
   PageBreak,
   Paragraph,
+  Table,
+  TableCell,
+  TableRow,
   TextRun,
+  UnderlineType,
+  WidthType,
 } from "docx";
 import mammoth from "mammoth";
 
@@ -21,6 +27,7 @@ import {
   createDocumentPdf,
   extractAllText,
 } from "@/lib/wasm/pdf-engine";
+import { parseDocxToRichSpec } from "./docx-parser";
 
 function makeBlockId(): string {
   return `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -63,14 +70,27 @@ export function createDefaultRichDocument(title = "Untitled Document"): RichDocu
 }
 
 /**
- * Converts a .docx file into both an editable Word-like RichDocumentSpec
- * and a rendered PDF using our Rust/WASM document generator.
+ * Converts a .docx file into both a high-fidelity editable Word-like RichDocumentSpec
+ * (preserving exact page size, margins, fonts, sizes, alignment/justify, tabs, blank spacers,
+ * numbered lists, and multi-column tables) and an exact vector PDF via Rust/WASM.
  */
 export async function importDocxToRichDocAndPdf(file: File): Promise<{
   richDoc: RichDocumentSpec;
   pdfBytes: Uint8Array;
 }> {
   const arrayBuffer = await file.arrayBuffer();
+  const baseName = file.name.replace(/\.docx?$/i, "");
+
+  try {
+    const richDoc = await parseDocxToRichSpec(arrayBuffer, baseName);
+    if (richDoc.blocks.length > 0) {
+      const pdfBytes = await createDocumentPdf(richDoc);
+      return { richDoc, pdfBytes };
+    }
+  } catch {
+    // Fallback to mammoth HTML extraction if an exotic .docx fails native OOXML parsing
+  }
+
   const result = await mammoth.convertToHtml({ arrayBuffer });
   const html = result.value || "";
 
@@ -126,11 +146,26 @@ export async function importDocxToRichDocAndPdf(file: File): Promise<{
       pushText("paragraph", node.textContent ?? "", hasStrong && node.children.length === 1, hasEm && node.children.length === 1);
     } else if (tag === "table") {
       node.querySelectorAll("tr").forEach((tr) => {
-        const cells = Array.from(tr.querySelectorAll("th, td"))
-          .map((c) => (c.textContent ?? "").trim())
-          .filter(Boolean);
-        if (cells.length > 0) {
-          pushText("paragraph", cells.join("  |  "));
+        const tds = Array.from(tr.querySelectorAll("th, td"));
+        if (tds.length > 0) {
+          blocks.push({
+            id: makeBlockId(),
+            kind: "table_row",
+            text: "",
+            bold: false,
+            italic: false,
+            align: "left",
+            color: "#0f172a",
+            showBorders: false,
+            cells: tds.map((c) => ({
+              text: (c.textContent ?? "").trim(),
+              widthFrac: 1 / tds.length,
+              align: "left",
+              bold: false,
+              italic: false,
+              color: "#0f172a",
+            })),
+          });
         }
       });
     } else {
@@ -147,9 +182,11 @@ export async function importDocxToRichDocAndPdf(file: File): Promise<{
     }
   }
 
-  const baseName = file.name.replace(/\.docx?$/i, "");
   const richDoc: RichDocumentSpec = {
     ...createDefaultRichDocument(baseName),
+    headerText: "",
+    footerText: "",
+    showPageNumbers: false,
     blocks: blocks.length > 0 ? blocks : createDefaultRichDocument(baseName).blocks,
   };
   const pdfBytes = await createDocumentPdf(richDoc);
@@ -798,27 +835,105 @@ export async function extractPdfPagesText(
 }
 
 /**
- * Exports a PDF (or RichDocumentSpec) to a real Microsoft Word (.docx) Blob in-browser.
+ * Exports a PDF (or RichDocumentSpec) to a real Microsoft Word (.docx) Blob in-browser,
+ * preserving alignment (including Justify), tables, tabs, spacers, lists, fonts, and margins.
  */
 export async function exportToDocxBlob(
   title: string,
   pdfBytes: Uint8Array,
   richDoc?: RichDocumentSpec
 ): Promise<Blob> {
-  const children: Paragraph[] = [];
+  const children: Array<Paragraph | Table> = [];
+
+  const toDocxAlign = (align?: string) => {
+    if (align === "center") return AlignmentType.CENTER;
+    if (align === "right") return AlignmentType.RIGHT;
+    if (align === "justify") return AlignmentType.JUSTIFIED;
+    return AlignmentType.LEFT;
+  };
+
+  const toDocxFont = (fam?: string, display?: string) => {
+    if (display && display.trim()) return display;
+    if (fam === "Times-Roman") return "Times New Roman";
+    if (fam === "Courier") return "Courier New";
+    return "Calibri";
+  };
+
+  const noBorders = {
+    top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+    bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+    left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+    right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+  };
 
   if (richDoc && richDoc.blocks.length > 0) {
-    for (const block of richDoc.blocks) {
-      if (block.kind === "divider") {
-        children.push(new Paragraph({ text: "" }));
+    let numberedIdx = 0;
+    let i = 0;
+    while (i < richDoc.blocks.length) {
+      const block = richDoc.blocks[i];
+      if (block.kind !== "numbered") numberedIdx = 0;
+
+      // Group consecutive table_row blocks into a single clean Word Table
+      if (block.kind === "table_row" && block.cells && block.cells.length > 0) {
+        const rows: TableRow[] = [];
+        const showBorders = Boolean(block.showBorders);
+        while (
+          i < richDoc.blocks.length &&
+          richDoc.blocks[i].kind === "table_row" &&
+          (richDoc.blocks[i].cells?.length ?? 0) > 0
+        ) {
+          const rowBlock = richDoc.blocks[i];
+          const cells = (rowBlock.cells ?? []).map((cell) => {
+            const cellFont = toDocxFont(cell.fontFamily ?? richDoc.fontFamily, cell.displayFont);
+            const cellSize = Math.round((cell.fontSize ?? richDoc.bodyFontSize) * 2);
+            const lines = cell.text.split("\n");
+            return new TableCell({
+              width: { size: Math.max(5, Math.round(cell.widthFrac * 100)), type: WidthType.PERCENTAGE },
+              borders: showBorders ? undefined : noBorders,
+              children: lines.map(
+                (ln) =>
+                  new Paragraph({
+                    alignment: toDocxAlign(cell.align),
+                    children: [
+                      new TextRun({
+                        text: ln,
+                        bold: cell.bold,
+                        italics: cell.italic,
+                        underline: cell.underline ? { type: UnderlineType.SINGLE } : undefined,
+                        font: cellFont,
+                        size: cellSize,
+                        color: cell.color ? cell.color.replace(/^#/, "") : undefined,
+                      }),
+                    ],
+                  })
+              ),
+            });
+          });
+          rows.push(new TableRow({ children: cells }));
+          i++;
+        }
+        children.push(
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: showBorders
+              ? undefined
+              : {
+                  ...noBorders,
+                  insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                  insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                },
+            rows,
+          })
+        );
         continue;
       }
-      const alignment =
-        block.align === "center"
-          ? AlignmentType.CENTER
-          : block.align === "right"
-            ? AlignmentType.RIGHT
-            : AlignmentType.LEFT;
+
+      i++;
+
+      if (block.kind === "divider" || block.kind === "spacer") {
+        children.push(new Paragraph({ text: "", spacing: { after: 80 } }));
+        continue;
+      }
 
       const heading =
         block.kind === "heading1"
@@ -829,19 +944,38 @@ export async function exportToDocxBlob(
               ? HeadingLevel.HEADING_3
               : undefined;
 
+      const font = toDocxFont(block.fontFamily ?? richDoc.fontFamily, block.displayFont);
+      const size = Math.round((block.fontSize ?? richDoc.bodyFontSize) * 2);
+      const textOut =
+        block.kind === "numbered" ? `${++numberedIdx}. ${block.text}` : block.text;
+
       children.push(
         new Paragraph({
           heading,
-          alignment,
+          alignment: toDocxAlign(block.align),
           bullet: block.kind === "bullet" ? { level: 0 } : undefined,
+          indent:
+            block.indentLeft || block.firstLineIndent
+              ? {
+                  left: Math.round((block.indentLeft ?? 0) * 20),
+                  firstLine: Math.round((block.firstLineIndent ?? 0) * 20),
+                }
+              : undefined,
           children: [
             new TextRun({
-              text: block.text,
+              text: textOut,
               bold: block.bold || Boolean(heading),
               italics: block.italic || block.kind === "quote",
+              underline: block.underline ? { type: UnderlineType.SINGLE } : undefined,
+              font,
+              size,
+              color: block.color ? block.color.replace(/^#/, "") : undefined,
             }),
           ],
-          spacing: { after: 140 },
+          spacing: {
+            before: Math.round((block.spaceBefore ?? 0) * 20),
+            after: Math.round((block.spaceAfter ?? 6) * 20),
+          },
         })
       );
     }
@@ -872,10 +1006,24 @@ export async function exportToDocxBlob(
     });
   }
 
+  const mTop = Math.round((richDoc?.marginTop ?? richDoc?.margin ?? 72) * 20);
+  const mRight = Math.round((richDoc?.marginRight ?? richDoc?.margin ?? 72) * 20);
+  const mBottom = Math.round((richDoc?.marginBottom ?? richDoc?.margin ?? 72) * 20);
+  const mLeft = Math.round((richDoc?.marginLeft ?? richDoc?.margin ?? 72) * 20);
+
   const doc = new Document({
     title,
     creator: "EditPDF Studio",
-    sections: [{ children }],
+    sections: [
+      {
+        properties: {
+          page: {
+            margin: { top: mTop, right: mRight, bottom: mBottom, left: mLeft },
+          },
+        },
+        children,
+      },
+    ],
   });
 
   return Packer.toBlob(doc);

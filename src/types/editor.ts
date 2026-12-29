@@ -103,7 +103,22 @@ export type RichBlockKind =
   | "bullet"
   | "numbered"
   | "quote"
-  | "divider";
+  | "divider"
+  | "spacer"
+  | "table_row";
+
+export interface RichTableCell {
+  text: string;
+  widthFrac: number;
+  align: TextAlign;
+  bold: boolean;
+  italic: boolean;
+  underline?: boolean;
+  fontFamily?: "Helvetica" | "Times-Roman" | "Courier";
+  displayFont?: string;
+  fontSize?: number;
+  color: string;
+}
 
 export interface RichBlock {
   id: string;
@@ -111,9 +126,26 @@ export interface RichBlock {
   text: string;
   bold: boolean;
   italic: boolean;
-  align: "left" | "center" | "right";
+  underline?: boolean;
+  align: TextAlign;
   color: string;
+  fontFamily?: "Helvetica" | "Times-Roman" | "Courier";
+  displayFont?: string;
   fontSize?: number;
+  /** Left indent in PDF points */
+  indentLeft?: number;
+  /** First-line indent in PDF points */
+  firstLineIndent?: number;
+  /** Space before block in PDF points */
+  spaceBefore?: number;
+  /** Space after block in PDF points */
+  spaceAfter?: number;
+  /** Optional per-block line-height multiplier */
+  lineHeight?: number;
+  /** Multi-column cells when kind === "table_row" */
+  cells?: RichTableCell[];
+  /** Whether to draw cell borders when kind === "table_row" */
+  showBorders?: boolean;
 }
 
 export interface RichDocumentSpec {
@@ -122,6 +154,10 @@ export interface RichDocumentSpec {
   pageWidth: number;
   pageHeight: number;
   margin: number;
+  marginTop?: number;
+  marginRight?: number;
+  marginBottom?: number;
+  marginLeft?: number;
   fontFamily: "Helvetica" | "Times-Roman" | "Courier";
   bodyFontSize: number;
   lineHeight: number;
