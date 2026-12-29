@@ -690,12 +690,22 @@ export function EditPdfApp() {
     showToast("Tanda tangan dihapus dari koleksi");
   };
 
-  const placeSignatureOnPage = (payload: SignaturePayload) => {
+  const placeSignatureOnPage = async (payload: SignaturePayload) => {
     if (!activeDoc) {
       showToast("Buka dokumen PDF terlebih dahulu untuk menempelkan tanda tangan");
       return;
     }
     const id = uid("sig");
+    let compiledBytes: Uint8Array | null = null;
+    let compiledPageCount: number | null = null;
+    if (mode === "document" && activeDoc.richDoc) {
+      try {
+        compiledBytes = await pdfEngine.createDocumentPdf(activeDoc.richDoc);
+        compiledPageCount = (await pdfEngine.inspectPdf(compiledBytes)).pageCount;
+      } catch {
+        // fallback to existing bytes
+      }
+    }
     if (mode !== "pdf") setMode("pdf");
     const pageMeta = pdfInfo?.pages.find((p) => p.pageNumber === currentPage);
     const pageAspect =
@@ -713,6 +723,13 @@ export function EditPdfApp() {
     mutateActiveDoc(
       (doc) => ({
         ...doc,
+        ...(compiledBytes
+          ? {
+              pdfBytes: compiledBytes,
+              size: compiledBytes.byteLength,
+              pageCount: compiledPageCount ?? doc.pageCount,
+            }
+          : {}),
         annotations: [
           ...doc.annotations,
           {
@@ -756,7 +773,7 @@ export function EditPdfApp() {
     if (saveMeta) {
       await saveNewSignatureToVault(saveMeta.name, saveMeta.source, payload);
     }
-    placeSignatureOnPage(payload);
+    await placeSignatureOnPage(payload);
     if (saveMeta) {
       showToast(`Tanda tangan "${saveMeta.name}" disimpan ke Koleksi TTD & ditempel ke PDF`);
     }
@@ -873,7 +890,7 @@ export function EditPdfApp() {
               id: uid("doc"),
               name: `${file.name.replace(/\.docx$/i, "")}.pdf`,
               folderId,
-              mode: "document",
+              mode: "pdf",
               size: pdfBytes.byteLength,
               pageCount: info.pageCount,
               pdfBytes,
@@ -883,9 +900,11 @@ export function EditPdfApp() {
               createdAt: Date.now(),
               updatedAt: Date.now(),
             },
-            "document"
+            "pdf"
           );
-          showToast(`File Word "${file.name}" berhasil dibuka & dikonversi ke PDF`);
+          showToast(
+            `File Word "${file.name}" siap diedit — tata letak & font asli terjaga! Klik teks untuk edit atau klik "Mode Ketik Word".`
+          );
         } else if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) {
           const text = await file.text();
           const { richDoc, pdfBytes } = await importTextOrMarkdownToPdf(file.name, text);
@@ -1275,6 +1294,29 @@ export function EditPdfApp() {
   };
 
   const handleModeChange = async (nextMode: EditorMode) => {
+    // Auto-compile latest Word Studio edits into PDF before switching back to PDF mode!
+    if (mode === "document" && nextMode === "pdf" && activeDoc?.richDoc) {
+      setBusyLabel("Menyinkronkan PDF...");
+      try {
+        const nextBytes = await pdfEngine.createDocumentPdf(activeDoc.richDoc);
+        const info = await pdfEngine.inspectPdf(nextBytes);
+        mutateActiveDoc(
+          (doc) => ({
+            ...doc,
+            pdfBytes: nextBytes,
+            size: nextBytes.byteLength,
+            pageCount: info.pageCount,
+            updatedAt: Date.now(),
+          }),
+          { immediateSave: true }
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Gagal menyinkronkan ke PDF");
+      } finally {
+        setBusyLabel(null);
+      }
+    }
+
     setMode(nextMode);
     if (nextMode === "document" && activeDoc && !activeDoc.richDoc) {
       setBusyLabel("Menyiapkan teks Word...");
@@ -1590,12 +1632,14 @@ export function EditPdfApp() {
                   try {
                     const json = await file.text();
                     const res = await workspaceStorage.importWorkspaceJson(json);
-                    const [f, d] = await Promise.all([
+                    const [f, d, s] = await Promise.all([
                       workspaceStorage.listFolders(),
                       workspaceStorage.listDocuments(),
+                      workspaceStorage.listSignatures(),
                     ]);
                     setFolders(f);
                     setDocuments(d);
+                    setSavedSignatures(s);
                     if (!activeDocId && d[0]) setActiveDocId(d[0].id);
                     await refreshStats();
                     showToast(`Dipulihkan: ${res.folders} folder & ${res.documents} dokumen`);
@@ -1633,7 +1677,7 @@ export function EditPdfApp() {
                   showToast(`Tanda tangan "${name}" tersimpan di Koleksi TTD!`);
                 }}
                 onStampSavedSignature={(sig) =>
-                  placeSignatureOnPage({
+                  void placeSignatureOnPage({
                     dataUrl: sig.dataUrl,
                     jpegBytes: sig.jpegBytes,
                     alphaBase64: sig.alphaBase64,

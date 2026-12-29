@@ -259,7 +259,11 @@ class LocalIndexedDbProvider implements StorageProvider {
   }
 
   async exportWorkspaceJson(): Promise<string> {
-    const [folders, docs] = await Promise.all([this.listFolders(), this.listDocuments()]);
+    const [folders, docs, signatures] = await Promise.all([
+      this.listFolders(),
+      this.listDocuments(),
+      this.listSignatures(),
+    ]);
     const serializedDocs = docs.map((d) => ({
       ...d,
       pdfBytesBase64: uint8ToBase64(d.pdfBytes),
@@ -267,10 +271,11 @@ class LocalIndexedDbProvider implements StorageProvider {
     }));
     return JSON.stringify(
       {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         folders,
         documents: serializedDocs,
+        signatures,
       },
       null,
       2
@@ -281,12 +286,17 @@ class LocalIndexedDbProvider implements StorageProvider {
     const parsed = JSON.parse(json) as {
       folders?: FolderItem[];
       documents?: Array<Omit<DocumentRecord, "pdfBytes"> & { pdfBytesBase64: string }>;
+      signatures?: SavedSignature[];
     };
     const folders = parsed.folders ?? [];
     const docs = parsed.documents ?? [];
+    const signatures = parsed.signatures ?? [];
 
     for (const f of folders) {
       await this.saveFolder(f);
+    }
+    for (const s of signatures) {
+      await this.saveSignature(s);
     }
     for (const d of docs) {
       const bytes = base64ToUint8(d.pdfBytesBase64);
